@@ -56,6 +56,11 @@ open(joinpath(output_path, output_name*".md"), "w") do fout
     [examples/liftingline_a50k27.jl](https://github.com/byuflowlab/FLOWPanel.jl/blob/master/examples/liftingline_a50k27.jl)
     to see how to postprocess the spanwise loading that is plotted below)
 
+    This example uses `pnl.analysis_solver`, which takes most of the run time.
+    `pnl.optimization_solver` runs the same sweep in ~22 seconds and gives the
+    same polars except in deep stall, where it scatters between roots (see
+    [Choice of Nonlinear Solver](ll-weber-aoasweep.md#Choice-of-Nonlinear-Solver)).
+
     ```@raw html
     <center>
         <br><br><b>Wing Polar</b><br>

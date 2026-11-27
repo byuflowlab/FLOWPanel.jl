@@ -55,7 +55,13 @@ least-squares members of the *analysis* polyalgorithm frequently converge to
 unstable roots (Jacobian eigenvalues with negative real part; a 1e-4 deg
 perturbation relaxed in pseudo-time drifts tens of degrees to a different
 root), whereas the *optimization* polyalgorithm returns stable roots. With
-regularization, both polyalgorithms converge to the same stable roots.
+the Γ filter, both polyalgorithms converged to the same stable roots. With the
+smooth tip blend, they agree in attached flow and mild stall, but in deep stall
+(``|\alpha| \gtrsim 30^\circ``) the optimization polyalgorithm often lands on
+other roots, with single elements far from their neighbors, while the analysis
+polyalgorithm returns smooth, stable ones (at a higher cost); just past
+``C_{L,\max}`` it is the analysis polyalgorithm that can stop at unstable
+roots (see the docstrings of `optimization_solver` and `analysis_solver`).
 
 ## Methods
 
@@ -264,8 +270,9 @@ geometric chord instead.
   `tipblend = nothing` (core + Glauert modes), and check the tip region.
 * Keep elements narrower than about ``\varepsilon/2 \approx c/8``; coarser
   meshes leave grid-scale modes that the core cannot suppress.
-* Prefer the optimization polyalgorithm past stall; check the stability of a
-  post-stall solution (eigenvalues of ``\partial\mathbf{R}/\partial\boldsymbol{\alpha}``)
+* Use the optimization polyalgorithm inside optimization loops and the
+  analysis polyalgorithm for analysis sweeps into deep stall; check the
+  stability of a post-stall solution (eigenvalues of ``\partial\mathbf{R}/\partial\boldsymbol{\alpha}``)
   if in doubt.
 * Complex-step derivatives through the nonlinear solve are unreliable unless the
   solver uses exact Jacobians: NonlinearSolve falls back to approximate

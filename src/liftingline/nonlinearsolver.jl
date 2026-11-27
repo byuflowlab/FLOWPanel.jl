@@ -23,9 +23,34 @@
 =###############################################################################
 
 """
-Robust, fast, and ForwardDiff compatible (though solver might be a bit noise, so 
-set optimizer tol ~5e-5). Often it returns the secondary solution that is 
-unphysical post stall. Not CSDA compatible.
+Fast, AD-compatible nonlinear solver: default of `run_liftingline` and the
+solver to use inside optimization loops.
+
+Polyalgorithm (`FastShortcutNonlinearPolyalg`, preferring the non-allocating
+SimpleNonlinearSolve kernels) that tries, in order: Broyden, Klement,
+Newton-Raphson, trust region, trust region with Bastin's radius update, and
+Levenberg-Marquardt, with Jacobians by ForwardDiff.
+
+* Fast: full ±50° sweeps of the tutorials took 9 s (Weber) and 22 s (A50K27)
+    against 12 s and 2–3 min with `analysis_solver`, converging at every angle.
+* ForwardDiff compatible: dual numbers can be propagated through the solve.
+    The derivatives converge with the primal, so set the optimizer tolerance
+    accordingly (~5e-5 has been used).
+* Attached flow and mild stall: same solution as `analysis_solver` (C_L within
+    1e-11 below 13° on the Weber wing). Near the wing-level stall fold it
+    returned stable roots (all eigenvalues of the residual Jacobian ∂R/∂α with
+    positive real part) where `analysis_solver` returned unstable ones.
+* CAUTION in deep stall (|α| ≳ 30°): with the default regularization (smooth
+    tip blend), it often converges to other roots in which single elements jump
+    onto a far branch of the polar (≈140° between neighboring elements), which
+    shows up as scatter in the polars; a few of those roots are unstable.
+    `analysis_solver` returned smooth, stable roots there (Weber, 25–50°).
+* Without spanwise regularization (`corewidth = 0`), the root that it returns
+    past stall depends on the initial guess, since the model itself admits
+    many roots.
+* Complex step: for complex inputs NonlinearSolve falls back to approximate
+    Jacobians and the imaginary part may not converge; only reliable on short
+    solves (e.g., unregularized lifting line).
 """
 const optimization_solver = NonlinearSolve.FastShortcutNonlinearPolyalg(; 
                                 autodiff = ADTypes.AutoForwardDiff(), 
@@ -34,8 +59,30 @@ const optimization_solver = NonlinearSolve.FastShortcutNonlinearPolyalg(;
                                 )
 
 """
-Very robust and physically accurate, but it can take a long time. 
-Not ForwardDiff nor CSDA compatible.
+Robust nonlinear least-squares solver for analysis sweeps into deep stall.
+
+Polyalgorithm (`FastShortcutNLLSPolyalg`) that minimizes ‖R‖² trying, in
+order: Gauss-Newton, Levenberg-Marquardt, trust region, Gauss-Newton with
+backtracking line search, trust region with Bastin's radius update, and
+Levenberg-Marquardt with geodesic acceleration, with Jacobians by ForwardDiff.
+
+* Deep stall: with the default regularization (smooth tip blend), it returned
+    spanwise-smooth, stable roots and smooth polars (Weber, 25–50°), where
+    `optimization_solver` scatters between roots.
+* Slower: full ±50° sweeps of the tutorials took 12 s (Weber) and 2–3 min
+    (A50K27), against 9 s and 22 s with `optimization_solver`; A50K27 converged
+    at 94–96% of the angles.
+* CAUTION near stall folds: least-squares steps make progress on ‖R‖ even where
+    the Jacobian is nearly singular, but they can stop at UNSTABLE roots
+    (eigenvalues of ∂R/∂α with negative real part; a 1e-4 deg perturbation
+    relaxed in pseudo time drifts away to a different root). Without spanwise
+    regularization (`corewidth = 0`) this happens frequently past stall, with
+    neighboring elements alternating between attached and stalled states. With
+    the default regularization it happened just past C_L,max (Weber, 14–17.5°),
+    where the loads differ little from the stable roots (ΔC_L ≤ 0.008).
+* Not compatible with dual numbers propagated through the solve (use
+    ImplicitAD instead) nor with the complex step. Use `optimization_solver`
+    inside optimization loops.
 """
 const analysis_solver = NonlinearSolve.FastShortcutNLLSPolyalg(; 
                                 autodiff = ADTypes.AutoForwardDiff(), 
