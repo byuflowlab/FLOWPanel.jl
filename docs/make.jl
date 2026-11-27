@@ -78,7 +78,8 @@ makedocs(
                                                                     "examples/ll-weber-aoasweep.md",
                                                                     "examples/ll-stabilityderivatives.md"
                                                                 ]
-                                                                "A50K27 Wing" => "examples/ll-a50k27.md"
+                                                                "A50K27 Wing" => "examples/ll-a50k27.md",
+                                                                "Spanwise Regularization" => "examples/ll-regularization.md"
                                                             ],
                                        ],
                 # "API Reference"     => ["api.md",
