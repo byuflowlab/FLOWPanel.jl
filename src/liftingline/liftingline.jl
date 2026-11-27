@@ -47,6 +47,8 @@ struct LiftingLine{ R<:Number,
     deltajoint::Float64                         # Joint distance, deltajoint = dx/c
     sigmafactor::Float64                        # Dragging line amplification factor
     sigmaexponent::Float64                      # Dragging line amplification exponent
+    corewidth::R                                # (m) Core size of the regularized kernels for spanwise regularization (0 = no regularization)
+    glauertmodes::Int                           # Number of Glauert modes treated with the exact kernel when regularizing
 
     # Ground plane
     ground_position::VectorType                 # Ground plane origin
@@ -96,6 +98,9 @@ struct LiftingLine{ R<:Number,
     Geff::TensorType                            # Precomputed geometric matrix for evaluating the self-induced velocity by the effective horseshoes on each midpoint. 
                                                 # Geff[mi, ei, i] is the i-th coordinate of the unitary-strength velocity induced by the ei-th effective horseshoe on the mi-th midpoint.
     Geffnowake::TensorType                      # Same than Geff, but without the semi-infinite wake vortices
+    Geffcore::TensorType                        # Same than Geff, but with core-regularized kernels (spanwise regularization)
+    Geffcorenowake::TensorType                  # Same than Geffcore, but without the semi-infinite wake vortices
+    Freg::MatrixType                            # Smooth-part operator of the spanwise regularization (Glauert-mode projection)
 
     # Solver settings
     kerneloffset::Float64                       # Kernel offset to avoid singularities
@@ -116,6 +121,8 @@ struct LiftingLine{ R<:Number,
                             deltajoint=0.15,
                             sigmafactor=1.0,
                             sigmaexponent=1.0,
+                            corewidth=0.0,       # (m) Core size for spanwise regularization (0 = none; `:auto` = 0.25 × mean chord)
+                            glauertmodes=12,     # Number of Glauert modes kept with the exact kernel when regularizing
                             initial_Uinf=[1, 0, 0],
                             kerneloffset=1e-8,
                             kernelcutoff=1e-9,   # <- Finite difference would get tripped by anything smaller than this
@@ -197,6 +204,9 @@ struct LiftingLine{ R<:Number,
         residuals = VectorType(undef, nelements)
         Geff = TensorType(undef, nelements, nelements, 3)
         Geffnowake = TensorType(undef, nelements, nelements, 3)
+        Geffcore = TensorType(undef, nelements, nelements, 3)
+        Geffcorenowake = TensorType(undef, nelements, nelements, 3)
+        Freg = MatrixType(undef, nelements, nelements)
         elements_settings = MatrixType(undef, nelements, S.parameters[1]-1)
 
         ground_position = VectorType(undef, 3)
@@ -216,6 +226,9 @@ struct LiftingLine{ R<:Number,
         residuals .= 0
         Geff .= 0
         Geffnowake .= 0
+        Geffcore .= 0
+        Geffcorenowake .= 0
+        Freg .= 0
         elements_settings .= 0
 
         # ------------------ INITIALIZE SOLVER SETTINGS ------------------------
@@ -271,7 +284,13 @@ struct LiftingLine{ R<:Number,
                     offset=kerneloffset, cutoff=kernelcutoff,
                     add_surface=false, add_wake=true)
 
-        new{R,
+        # Spanwise regularization: core size (`:auto` = 0.25 × mean chord)
+        if corewidth == :auto
+            ds = [norm(view(horseshoes, :, 3, ei) - view(horseshoes, :, 2, ei)) for ei in 1:nelements]
+            corewidth = 0.25 * sum(chords .* ds) / sum(ds)
+        end
+
+        self = new{R,
             S, _count(S),
             VectorType, MatrixType, TensorType, TensorType2,
             typeof(linearindices)}(
@@ -279,6 +298,7 @@ struct LiftingLine{ R<:Number,
                                 ypositions, 
                                 nelements, elements, root_i,
                                 deltasb, deltajoint, sigmafactor, sigmaexponent,
+                                corewidth, glauertmodes,
                                 ground_position, ground_normal,
                                 aerocenters, strippositions,
                                 horseshoes, effective_horseshoes, Dinfs, 
@@ -289,9 +309,17 @@ struct LiftingLine{ R<:Number,
                                 aoas, claeros, Gammas, sigmas, Us, chords,
                                 G, RHS, 
                                 residuals, Geff, Geffnowake,
+                                Geffcore, Geffcorenowake, Freg,
                                 kerneloffset, kernelcutoff,
                                 elements_settings
                                 )
+
+        # Assemble the regularized influence matrix
+        if corewidth > 0
+            calc_Geff!(self)
+        end
+
+        return self
 
     end
 
@@ -307,7 +335,12 @@ function Base.show(io::IO, self::LiftingLine{R, S, N}) where {R, S, N}
     println(io, "├─ blending Δs_b:\t$(self.deltasb)")
     println(io, "├─ joint Δx:\t\t$(self.deltajoint)")
     println(io, "├─ Dragging line amplification factor:\t\t$(self.sigmafactor)")
-    print(io, "└─ Dragging line amplification exponent:\t$(self.sigmaexponent)")
+    println(io, "├─ Dragging line amplification exponent:\t$(self.sigmaexponent)")
+    if self.corewidth > 0
+        print(io, "└─ Spanwise regularization:\tcore size $(round(self.corewidth, sigdigits=4)) m, $(self.glauertmodes) Glauert modes")
+    else
+        print(io, "└─ Spanwise regularization:\tnone")
+    end
 
 end
 
@@ -1277,6 +1310,11 @@ by the ei-th effective horseshoe on the mi-th midpoint.
 NOTE: this precomputation includes both the surface and wake induced velocity.
 """
 function calc_Geff!(self::LiftingLine; add_surface=true, add_wake=true, optargs...)
+
+    # Spanwise regularization (see regularization.jl)
+    if self.corewidth > 0
+        return calc_Geff_regularized!(self; add_surface, add_wake)
+    end
 
     # First, compute geometric matrix without the wake, storing it under 
     # Geffnowake to avoid unnecessary computation if the surface do not changes

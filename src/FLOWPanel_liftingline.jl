@@ -41,7 +41,7 @@ import DataFrames: DataFrame
 import LaTeXStrings: @L_str
 
 # ------------ HEADERS ---------------------------------------------------------
-for header_name in ["stripwise", "liftingline", 
+for header_name in ["stripwise", "liftingline", "regularization",
                     "linearsolver", "nonlinearsolver",
                     "postprocess", "polarsweep", "utils",
                     "optimization"
