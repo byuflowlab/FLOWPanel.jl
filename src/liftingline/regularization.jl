@@ -6,12 +6,13 @@
     alternating (grid-scale) modes, whose self-influence grows as c/Δy. The
     regularization replaces the induced-velocity operator by
 
-        V_ind = G_ε Γ + (G_0 - G_ε) P Γ
+        V_ind = G_ε Γ + (G_0 - G_ε) F Γ,     F = P + W (I - P)
 
     where G_0 is the exact (singular) effective-horseshoe influence, G_ε the
     same influence with core-regularized (Lamb-Oseen) Biot-Savart kernels of
     core size ε, P the least-squares projection of the circulation onto the
-    first M Glauert modes sin(kθ). Smooth loadings thus see the
+    first M Glauert modes sin(kθ), and W = diag(w) an optional smooth blend that
+    restores the exact kernel near the wing tips. Smooth loadings thus see the
     exact kernel, while the grid-scale remainder sees the cored kernel. The
     operator does not depend on the solution, so it is folded into the
     precomputed matrix `Geff` and adds no cost per residual evaluation.
@@ -192,9 +193,9 @@ function calc_Geff_core!(Geff::AbstractArray{<:Number, 3},
 end
 
 """
-    calc_Freg!(Freg, horseshoes, nelements, glauertmodes)
+    calc_Freg!(Freg, horseshoes, nelements, glauertmodes, tipblend)
 
-Smooth-part operator ``F = P``.
+Smooth-part operator ``F = P + W (I - P)``.
 
 ``P`` is the weighted least-squares projection of the circulation onto the
 first `glauertmodes` Glauert modes ``\\sin(k\\theta)``, ``k = 1, …, M``, with
@@ -204,9 +205,14 @@ weights equal to the element lengths. The modes vanish at both ends with the
 square-root behavior of the circulation near a tip, so smooth loadings are
 reproduced while every finer mode, including the grid-scale sawtooth, is
 removed uniformly along the span.
+
+``W = \\mathrm{diag}(w)`` blends back the exact kernel near the tips, with
+``w`` rising from 0 at ``|\\eta| = `` `tipblend[1]` to 1 at ``|\\eta| = ``
+`tipblend[2]` as a ``C^2`` smoother step. Use `tipblend = nothing` to disable
+the blend (``F = P``).
 """
 function calc_Freg!(Freg::AbstractMatrix, horseshoes::AbstractArray{<:Number, 3},
-                        nelements::Int, glauertmodes::Int)
+                        nelements::Int, glauertmodes::Int, tipblend)
 
     ds = [sqrt((horseshoes[1, 3, j] - horseshoes[1, 2, j])^2 +
                (horseshoes[2, 3, j] - horseshoes[2, 2, j])^2 +
@@ -216,15 +222,29 @@ function calc_Freg!(Freg::AbstractMatrix, horseshoes::AbstractArray{<:Number, 3}
     theta = acos.(clamp.(eta, -1, 1))
 
     B = [sin(k*theta[j]) for j in 1:nelements, k in 1:glauertmodes]
-    P = B * ((B' * (ds .* B)) \ (B' .* ds'))
+    Bt = transpose(B)                                       # (not B', which conjugates complex-step numbers)
+    P = B * ((Bt * (ds .* B)) \ (Bt .* transpose(ds)))
 
     Freg .= P
+    if !isnothing(tipblend)
+        eta0, eta1 = tipblend
+        for j in 1:nelements
+            aeta = eta[j] < 0 ? -eta[j] : eta[j]          # abs() that preserves complex-step perturbations
+            w = _smootherstep((aeta - eta0) / (eta1 - eta0))
+            for i in 1:nelements
+                Freg[j, i] = (1 - w)*P[j, i] + (i == j ? w : zero(w))
+            end
+        end
+    end
 
     return Freg
 end
 
+"C² smoother step: 0 for x ≤ 0, 1 for x ≥ 1"
+_smootherstep(x) = x <= 0 ? zero(x) : x >= 1 ? one(x) : x^3*(10 - 15*x + 6*x^2)
+
 calc_Freg!(self::LiftingLine) = calc_Freg!(self.Freg, self.horseshoes, self.nelements,
-                                            self.glauertmodes)
+                                            self.glauertmodes, self.tipblend)
 
 """
     calc_Geff_regularized!(self::LiftingLine; add_surface=true, add_wake=true)

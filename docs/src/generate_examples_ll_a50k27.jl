@@ -48,7 +48,7 @@ open(joinpath(output_path, output_name*".md"), "w") do fout
     println(fout, """
     ```@raw html
     <span style="font-size: 0.9em; color:gray;"><i>
-        Run time: ~7 seconds, evaluated 202 AOAs with 86% success rate. <br>
+        Run time: ~3 minutes, evaluated 202 AOAs with 94% success rate. <br>
     </i></span>
     <br><br>
     ```

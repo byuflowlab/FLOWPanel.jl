@@ -49,6 +49,7 @@ struct LiftingLine{ R<:Number,
     sigmaexponent::Float64                      # Dragging line amplification exponent
     corewidth::R                                # (m) Core size of the regularized kernels for spanwise regularization (0 = no regularization)
     glauertmodes::Int                           # Number of Glauert modes treated with the exact kernel when regularizing
+    tipblend::Union{Nothing, NTuple{2, Float64}}# Span positions |2y/b| between which the exact kernel is smoothly blended back near the tips (`nothing` = no blend)
 
     # Ground plane
     ground_position::VectorType                 # Ground plane origin
@@ -121,8 +122,9 @@ struct LiftingLine{ R<:Number,
                             deltajoint=0.15,
                             sigmafactor=1.0,
                             sigmaexponent=1.0,
-                            corewidth=0.0,       # (m) Core size for spanwise regularization (0 = none; `:auto` = 0.25 × mean chord)
+                            corewidth=:auto,     # (m) Core size for spanwise regularization (0 = none; `:auto` = 0.25 × mean chord)
                             glauertmodes=12,     # Number of Glauert modes kept with the exact kernel when regularizing
+                            tipblend=(0.90, 0.97), # Smooth tip blend between these |2y/b| (`nothing` = core + Glauert modes only)
                             initial_Uinf=[1, 0, 0],
                             kerneloffset=1e-8,
                             kernelcutoff=1e-9,   # <- Finite difference would get tripped by anything smaller than this
@@ -286,7 +288,7 @@ struct LiftingLine{ R<:Number,
 
         # Spanwise regularization: core size (`:auto` = 0.25 × mean chord)
         if corewidth == :auto
-            ds = [norm(view(horseshoes, :, 3, ei) - view(horseshoes, :, 2, ei)) for ei in 1:nelements]
+            ds = [sqrt(sum((view(horseshoes, :, 3, ei) - view(horseshoes, :, 2, ei)).^2)) for ei in 1:nelements]
             corewidth = 0.25 * sum(chords .* ds) / sum(ds)
         end
 
@@ -299,6 +301,7 @@ struct LiftingLine{ R<:Number,
                                 nelements, elements, root_i,
                                 deltasb, deltajoint, sigmafactor, sigmaexponent,
                                 corewidth, glauertmodes,
+                                isnothing(tipblend) ? nothing : (Float64(tipblend[1]), Float64(tipblend[2])),
                                 ground_position, ground_normal,
                                 aerocenters, strippositions,
                                 horseshoes, effective_horseshoes, Dinfs, 
@@ -337,7 +340,8 @@ function Base.show(io::IO, self::LiftingLine{R, S, N}) where {R, S, N}
     println(io, "├─ Dragging line amplification factor:\t\t$(self.sigmafactor)")
     println(io, "├─ Dragging line amplification exponent:\t$(self.sigmaexponent)")
     if self.corewidth > 0
-        print(io, "└─ Spanwise regularization:\tcore size $(round(self.corewidth, sigdigits=4)) m, $(self.glauertmodes) Glauert modes")
+        print(io, "└─ Spanwise regularization:\tcore size $(round(self.corewidth, sigdigits=4)) m, $(self.glauertmodes) Glauert modes, ",
+                    isnothing(self.tipblend) ? "no tip blend" : "tip blend $(self.tipblend[1])→$(self.tipblend[2])")
     else
         print(io, "└─ Spanwise regularization:\tnone")
     end
