@@ -196,7 +196,7 @@ v_lvl = 0
             @test maximum(abs.(Gcore0 - ll0.Geff)) <= 1e-6*maximum(abs.(ll0.Geff))
 
             # Default is the smooth tip blend
-            @test ll.corewidth > 0 && ll.glauertmodes == 12 && ll.tipblend == (0.90, 0.97)
+            @test ll.corewidth[] > 0 && ll.glauertmodes == 12 && ll.tipblend == (0.90, 0.97)
 
             # Glauert projection reproduces an elliptic loading and removes the
             # grid-scale (spanwise-alternating) mode
@@ -211,6 +211,30 @@ v_lvl = 0
 
             # The tip blend restores the exact treatment of the tip elements
             @test abs(ll.Freg[1, 1] - 1) <= 1e-12 && abs(ll.Freg[end, end] - 1) <= 1e-12
+
+            # `corewidth = :auto` follows the geometry: morphing a cached wing
+            # into a new chord distribution (as `run_liftingline` does inside
+            # an optimization) must match a wing built at that geometry
+            morph_optargs = (; alpha=4.2, verbose=false, solver_verbose=false,
+                                solver=pnl.optimization_solver,
+                                solver_optargs=(; abstol=1e-12, maxiters=800))
+            chord2 = [0.0 0.25; 1.0 0.125]
+
+            cache_morph = Dict()
+            pnl.run_liftingline(; morph_optargs..., cache=cache_morph)
+            corewidth1 = cache_morph["ll"][Float64].corewidth[]
+            out_morph = pnl.run_liftingline(; morph_optargs..., chord_distribution=chord2, cache=cache_morph)
+
+            cache_fresh = Dict()
+            out_fresh = pnl.run_liftingline(; morph_optargs..., chord_distribution=chord2, cache=cache_fresh)
+
+            ll_morph = cache_morph["ll"][Float64]
+            ll_fresh = cache_fresh["ll"][Float64]
+
+            @test abs(ll_morph.corewidth[] - corewidth1) > 1e-3*corewidth1
+            @test abs(ll_morph.corewidth[] - ll_fresh.corewidth[]) <= 1e-12*ll_fresh.corewidth[]
+            @test maximum(abs.(ll_morph.Geff - ll_fresh.Geff)) <= 1e-12*maximum(abs.(ll_fresh.Geff))
+            @test abs(out_morph.CL - out_fresh.CL) <= 1e-10
         end
 
 

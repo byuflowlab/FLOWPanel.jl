@@ -247,6 +247,31 @@ calc_Freg!(self::LiftingLine) = calc_Freg!(self.Freg, self.horseshoes, self.nele
                                             self.glauertmodes, self.tipblend)
 
 """
+    calc_autocorewidth(horseshoes, chords, nelements, factor)
+    calc_autocorewidth(self::LiftingLine)
+
+Core size of the spanwise regularization when `corewidth = :auto`: `factor`
+times the mean chord weighted by the length of each bound vortex,
+``\\varepsilon = f \\sum_i c_i \\Delta s_i / \\sum_i \\Delta s_i``.
+"""
+function calc_autocorewidth(horseshoes::AbstractArray{<:Number, 3}, chords::AbstractVector,
+                            nelements::Int, factor::Number)
+    num = zero(eltype(chords))
+    den = zero(eltype(horseshoes))
+    for ei in 1:nelements
+        ds = sqrt((horseshoes[1, 3, ei] - horseshoes[1, 2, ei])^2 +
+                  (horseshoes[2, 3, ei] - horseshoes[2, 2, ei])^2 +
+                  (horseshoes[3, 3, ei] - horseshoes[3, 2, ei])^2)
+        num += chords[ei]*ds
+        den += ds
+    end
+    return factor * num / den
+end
+
+calc_autocorewidth(self::LiftingLine) = calc_autocorewidth(self.horseshoes, self.chords,
+                                                            self.nelements, self.corewidthfactor)
+
+"""
     calc_Geff_regularized!(self::LiftingLine; add_surface=true, add_wake=true)
 
 Assemble the regularized influence ``G_\\varepsilon + (G_0 - G_\\varepsilon) F``
@@ -266,7 +291,7 @@ function calc_Geff_regularized!(self::LiftingLine; add_surface=true, add_wake=tr
         self.Geffnowake .= 0
         self.Geffcorenowake .= 0
         calc_Geff_core!(self.Geffnowake, args..., 0; kwargs..., add_surface=true, add_wake=false)
-        calc_Geff_core!(self.Geffcorenowake, args..., self.corewidth; kwargs..., add_surface=true, add_wake=false)
+        calc_Geff_core!(self.Geffcorenowake, args..., self.corewidth[]; kwargs..., add_surface=true, add_wake=false)
     end
 
     self.Geff .= self.Geffnowake
@@ -274,7 +299,7 @@ function calc_Geff_regularized!(self::LiftingLine; add_surface=true, add_wake=tr
 
     if add_wake
         calc_Geff_core!(self.Geff, args..., 0; kwargs..., add_surface=false, add_wake=true)
-        calc_Geff_core!(self.Geffcore, args..., self.corewidth; kwargs..., add_surface=false, add_wake=true)
+        calc_Geff_core!(self.Geffcore, args..., self.corewidth[]; kwargs..., add_surface=false, add_wake=true)
     end
 
     # G = G_eps + (G_0 - G_eps) F

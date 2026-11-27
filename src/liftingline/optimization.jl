@@ -133,7 +133,8 @@ function run_liftingline(;
         
         sigmafactor     = 0.0,                          # Dragging line amplification factor (set to -1.0 for rebust post-stall method)
         sigmaexponent   = 4.0,                          # Dragging line amplification exponent (no effects if `sigmafactor==0.0`)
-        corewidth       = :auto,                        # (m) Core size for spanwise regularization (0 = none; `:auto` = 0.25 × mean chord)
+        corewidth       = :auto,                        # (m) Core size for spanwise regularization (0 = none; `:auto` = `corewidthfactor` × mean chord, following the geometry)
+        corewidthfactor = 0.25,                         # Core size relative to the mean chord when `corewidth = :auto`
         glauertmodes    = 12,                           # Number of Glauert modes kept with the exact kernel when regularizing
         tipblend        = (0.90, 0.97),                 # Smooth tip blend between these |2y/b| (`nothing` = core + Glauert modes only)
         
@@ -248,7 +249,7 @@ function run_liftingline(;
         ll = LiftingLine{NumType}(  airfoil_distribution; 
                                         geom_optargs...,
                                         deltasb, deltajoint, sigmafactor, sigmaexponent,
-                                        corewidth, glauertmodes, tipblend,
+                                        corewidth, corewidthfactor, glauertmodes, tipblend,
                                         element_optargs,
                                         )
         # verbose && display(ll)   # NOTE: For some reason, this display throws off Python when called through juliacall

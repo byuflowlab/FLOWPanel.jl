@@ -47,7 +47,8 @@ struct LiftingLine{ R<:Number,
     deltajoint::Float64                         # Joint distance, deltajoint = dx/c
     sigmafactor::Float64                        # Dragging line amplification factor
     sigmaexponent::Float64                      # Dragging line amplification exponent
-    corewidth::R                                # (m) Core size of the regularized kernels for spanwise regularization (0 = no regularization)
+    corewidth::Base.RefValue{R}                 # (m) Core size of the regularized kernels for spanwise regularization (0 = no regularization); access as `corewidth[]`
+    corewidthfactor::Float64                    # If > 0, the core size follows the geometry as corewidthfactor × mean chord (updated by `remorph!`); 0 = fixed core size
     glauertmodes::Int                           # Number of Glauert modes treated with the exact kernel when regularizing
     tipblend::Union{Nothing, NTuple{2, Float64}}# Span positions |2y/b| between which the exact kernel is smoothly blended back near the tips (`nothing` = no blend)
 
@@ -122,7 +123,8 @@ struct LiftingLine{ R<:Number,
                             deltajoint=0.15,
                             sigmafactor=1.0,
                             sigmaexponent=1.0,
-                            corewidth=:auto,     # (m) Core size for spanwise regularization (0 = none; `:auto` = 0.25 × mean chord)
+                            corewidth=:auto,     # (m) Core size for spanwise regularization (0 = none; `:auto` = `corewidthfactor` × mean chord, following the geometry)
+                            corewidthfactor=0.25, # Core size relative to the mean chord when `corewidth = :auto`
                             glauertmodes=12,     # Number of Glauert modes kept with the exact kernel when regularizing
                             tipblend=(0.90, 0.97), # Smooth tip blend between these |2y/b| (`nothing` = core + Glauert modes only)
                             initial_Uinf=[1, 0, 0],
@@ -286,10 +288,13 @@ struct LiftingLine{ R<:Number,
                     offset=kerneloffset, cutoff=kernelcutoff,
                     add_surface=false, add_wake=true)
 
-        # Spanwise regularization: core size (`:auto` = 0.25 × mean chord)
+        # Spanwise regularization: core size (`:auto` = corewidthfactor × mean
+        # chord, recomputed by `remorph!` whenever the geometry changes)
         if corewidth == :auto
-            ds = [sqrt(sum((view(horseshoes, :, 3, ei) - view(horseshoes, :, 2, ei)).^2)) for ei in 1:nelements]
-            corewidth = 0.25 * sum(chords .* ds) / sum(ds)
+            @assert corewidthfactor > 0 "Got invalid corewidthfactor=$(corewidthfactor); use `corewidth = 0` to deactivate the regularization"
+            corewidth = calc_autocorewidth(horseshoes, chords, nelements, corewidthfactor)
+        else
+            corewidthfactor = 0.0
         end
 
         self = new{R,
@@ -300,7 +305,7 @@ struct LiftingLine{ R<:Number,
                                 ypositions, 
                                 nelements, elements, root_i,
                                 deltasb, deltajoint, sigmafactor, sigmaexponent,
-                                corewidth, glauertmodes,
+                                Ref{R}(corewidth), Float64(corewidthfactor), glauertmodes,
                                 isnothing(tipblend) ? nothing : (Float64(tipblend[1]), Float64(tipblend[2])),
                                 ground_position, ground_normal,
                                 aerocenters, strippositions,
@@ -339,8 +344,10 @@ function Base.show(io::IO, self::LiftingLine{R, S, N}) where {R, S, N}
     println(io, "├─ joint Δx:\t\t$(self.deltajoint)")
     println(io, "├─ Dragging line amplification factor:\t\t$(self.sigmafactor)")
     println(io, "├─ Dragging line amplification exponent:\t$(self.sigmaexponent)")
-    if self.corewidth > 0
-        print(io, "└─ Spanwise regularization:\tcore size $(round(self.corewidth, sigdigits=4)) m, $(self.glauertmodes) Glauert modes, ",
+    if self.corewidth[] > 0
+        print(io, "└─ Spanwise regularization:\tcore size $(round(self.corewidth[], sigdigits=4)) m",
+                    self.corewidthfactor > 0 ? " ($(self.corewidthfactor) × mean chord)" : "",
+                    ", $(self.glauertmodes) Glauert modes, ",
                     isnothing(self.tipblend) ? "no tip blend" : "tip blend $(self.tipblend[1])→$(self.tipblend[2])")
     else
         print(io, "└─ Spanwise regularization:\tnone")
@@ -418,6 +425,12 @@ function remorph!(self::LiftingLine, args...;
     calc_midpoints!(self)
     calc_chords!(self)
     calc_controlpoints!(self, controlpoint_positions)
+
+    # Update the core size of the spanwise regularization with the new chords
+    # (must happen before `jointerize!`, which rebuilds the influence matrices)
+    if self.corewidthfactor > 0
+        self.corewidth[] = calc_autocorewidth(self)
+    end
 
     calc_tangents!(self)
     calc_normals!(self)
@@ -1316,7 +1329,7 @@ NOTE: this precomputation includes both the surface and wake induced velocity.
 function calc_Geff!(self::LiftingLine; add_surface=true, add_wake=true, optargs...)
 
     # Spanwise regularization (see regularization.jl)
-    if self.corewidth > 0
+    if self.corewidth[] > 0
         return calc_Geff_regularized!(self; add_surface, add_wake)
     end
 
