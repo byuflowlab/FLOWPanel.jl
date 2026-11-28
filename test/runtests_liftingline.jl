@@ -184,6 +184,22 @@ v_lvl = 0
 
         @testset "G matrix precomp" begin
             @test maximum(abs.(Us_lazy - Us_precomputed)) <= eps(5e2)
+
+            # Regularized lifting line: `Uind!` (lazy evaluation over the
+            # effective horseshoes) must apply the same regularized operator
+            # as the precomputed `Geff`. A spanwise-jagged circulation
+            # exercises the cored (grid-scale) part.
+            Gammas_test = [1 + 0.5*(-1)^ei + 0.1*ei for ei in 1:ll.nelements]
+            Us_lazy_reg = repeat(Uinf, 1, ll.nelements)
+            pnl.selfUind!(ll, Gammas_test, Us_lazy_reg; precomputed=false)
+            Us_precomputed_reg = repeat(Uinf, 1, ll.nelements)
+            pnl.selfUind!(ll, Gammas_test, Us_precomputed_reg; precomputed=true)
+            @test maximum(abs.(Us_lazy_reg - Us_precomputed_reg)) <= 1e-10*maximum(abs.(Us_precomputed_reg))
+
+            # ... and differs from the exact kernel for such a circulation
+            Us_lazy_exact = repeat(Uinf, 1, ll.nelements)
+            pnl.selfUind!(ll, Gammas_test, Us_lazy_exact; precomputed=false, regularize=false)
+            @test maximum(abs.(Us_lazy_exact - Us_lazy_reg)) > 1e-3*maximum(abs.(Us_precomputed_reg))
         end
 
         # Test spanwise regularization
@@ -452,15 +468,15 @@ v_lvl = 0
         #     println("$(sym)_ref = $(val)")
         # end
 
-        CL_ref = 0.2478582064701493
-        CD_ref = 0.005618913657613665
-        Cm_ref = -0.3589585156150404
-        dCLdα_ref = 0.06793279892513873
-        dCDdα_ref = 0.001987677475750646
-        dCmdα_ref = -0.09977711342757
-        dCLdβ_ref = 0.00022119493071302184
-        dCDdβ_ref = -2.1172770474895359e-7
-        dCmdβ_ref = -0.0003381890903255746
+        CL_ref = 0.2478989350454466
+        CD_ref = 0.005547382257066743
+        Cm_ref = -0.3589686366453243
+        dCLdα_ref = 0.06796250572638889
+        dCDdα_ref = 0.001946915396260096
+        dCmdα_ref = -0.09978407855460365
+        dCLdβ_ref = 0.00021999553215452277
+        dCDdβ_ref = -6.539731658310483e-6
+        dCmdβ_ref = -0.0003376811070184519
 
         #Tests
         @testset "Stability derivatives" begin

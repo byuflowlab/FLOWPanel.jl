@@ -193,6 +193,62 @@ function calc_Geff_core!(Geff::AbstractArray{<:Number, 3},
 end
 
 """
+    _Uind_core!(self::LiftingLine, Gammas, targets, out; horseshoes=self.horseshoes,
+                    add_boundvortices=true, ground_normal, ground_position)
+
+Add to `out[:, i]` the velocity induced on `targets[:, i]` by horseshoes of
+circulation `Gammas` evaluated with the core-regularized kernels of core size
+`corewidth` (default `self.corewidth[]`; 0 gives the exact kernel): closed ring 1-2-3-4-1 (if `add_boundvortices`) plus the
+semi-infinite horseshoe shed from nodes 1 and 4 along `self.Dinfs`, with ground
+images if a ground plane is set. Same geometry as the exact [`Uind!`](@ref) and
+as [`calc_Geff_core!`](@ref).
+"""
+function _Uind_core!(self, Gammas::AbstractVector,
+                        targets::AbstractMatrix, out::AbstractMatrix;
+                        horseshoes::AbstractArray=self.horseshoes,
+                        add_boundvortices=true,
+                        ground_normal=self.ground_normal,
+                        ground_position=self.ground_position,
+                        corewidth=self.corewidth[],
+                        optargs...)
+
+    ground = isfinite(norm(ground_position)) ? (Tuple(ground_position), Tuple(ground_normal)) : nothing
+    Dinfs = self.Dinfs
+
+    Threads.@threads for ti in 1:size(targets, 2)              # Iterate over targets
+
+        x = (targets[1, ti], targets[2, ti], targets[3, ti])
+
+        for ei in 1:self.nelements                             # Iterate over horseshoes
+
+            node(k) = (horseshoes[1, k, ei], horseshoes[2, k, ei], horseshoes[3, k, ei])
+            G = Gammas[ei]
+
+            u = _U_coresegment_ground(node(1), node(2), x, zero(G), corewidth, nothing)   # Zero of the right type
+
+            if add_boundvortices                               # Closed ring 1-2-3-4-1
+                for (a, b) in ((1, 2), (2, 3), (3, 4), (4, 1))
+                    u = u .+ _U_coresegment_ground(node(a), node(b), x, G, corewidth, ground)
+                end
+            end
+
+            # Semi-infinite horseshoe from TE nodes
+            da = (Dinfs[1, 1, ei], Dinfs[2, 1, ei], Dinfs[3, 1, ei])
+            db = (Dinfs[1, 2, ei], Dinfs[2, 2, ei], Dinfs[3, 2, ei])
+            u = u .+ _U_coresemiinfinite_ground(node(1), da, x, -G, corewidth, ground)
+            u = u .+ _U_coresegment_ground(node(1), node(4), x, G, corewidth, ground)
+            u = u .+ _U_coresemiinfinite_ground(node(4), db, x, G, corewidth, ground)
+
+            out[1, ti] += u[1]
+            out[2, ti] += u[2]
+            out[3, ti] += u[3]
+        end
+    end
+
+    return out
+end
+
+"""
     calc_Freg!(Freg, horseshoes, nelements, glauertmodes, tipblend)
 
 Smooth-part operator ``F = P + W (I - P)``.

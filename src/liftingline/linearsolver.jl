@@ -35,7 +35,7 @@ function solve_linear(self::LiftingLine, Uinfs::AbstractMatrix;
 
     # Calculate velocity at lifting-line midpoints
     self.Us .= Uinfs
-    Uind!(self, self.midpoints, self.Us)
+    Uind!(self, self.midpoints, self.Us; regularize=false)   # Consistent with the unregularized linear system
 
     if addfields
         gt.add_field(self.grid, "Uinf", "vector", collect(eachcol(Uinfs)), "cell"; raise_warn)

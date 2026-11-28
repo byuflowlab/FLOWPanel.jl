@@ -1566,16 +1566,46 @@ end
 
 Returns the velocity induced by the wing on the targets `targets`, which is a
 3xn matrix. It adds the velocity at the i-th target to `out[:, i]`.
+
+If the lifting line is regularized (`corewidth[] > 0`), the induced velocity is
+evaluated with the same regularized operator used by the solver,
+``\\mathbf{u} = U_0(F\\Gamma) + U_\\varepsilon(\\Gamma - F\\Gamma)``: the smooth
+part of the circulation ``F\\Gamma`` (`Freg`) induces velocity through the
+exact kernel and the remainder through the core-regularized kernels (see
+regularization.jl). Use `regularize=false` to force the exact kernel.
 """
 function Uind!(self::LiftingLine, targets::AbstractMatrix, args...; optargs...)
     Uind!(self, self.Gammas, targets, args...; optargs...)
 end
 
-function Uind!(self::LiftingLine, Gammas::AbstractVector, 
-                    targets::AbstractMatrix, out::AbstractMatrix; 
+function Uind!(self::LiftingLine, Gammas::AbstractVector,
+                    targets::AbstractMatrix, out::AbstractMatrix;
+                    regularize::Bool=self.corewidth[] > 0,
+                    optargs...)
+
+    if regularize
+
+        # Smooth part of the circulation through the exact kernel
+        # NOTE: evaluated with the same segment kernels as the precomputed
+        #       `Geff` (zero core size) so that both agree to round-off
+        Gammas_smooth = self.Freg * Gammas
+        _Uind_core!(self, Gammas_smooth, targets, out; corewidth=zero(self.corewidth[]), optargs...)
+
+        # Remainder (grid-scale part) through the core-regularized kernels
+        _Uind_core!(self, Gammas - Gammas_smooth, targets, out; optargs...)
+
+    else
+        _Uind_exact!(self, Gammas, targets, out; optargs...)
+    end
+
+    return out
+end
+
+function _Uind_exact!(self::LiftingLine, Gammas::AbstractVector,
+                    targets::AbstractMatrix, out::AbstractMatrix;
                     horseshoes::AbstractArray=self.horseshoes,
                     add_boundvortices=true,
-                    ground_normal=self.ground_normal, 
+                    ground_normal=self.ground_normal,
                     ground_position=self.ground_position,
                     optargs...)
 
