@@ -62,14 +62,20 @@ non-straight quarter-chord lines, the α formulation adequately.
 V_Λ and ŝ, drag ½ρ‖V_Λ‖² c_d dA along V_Λ (induced drag comes from the tilt of
 the local velocity). `use_Uind_for_force=true` re-evaluates the induced
 velocity with `Uind!` (better spanwise c_d, worse integrated C_D);
-`run_polarsweep` defaults to `false`. **Caveat:** `Uind!` uses the physical
-(not effective) horseshoes and the exact kernel, so it bypasses the spanwise
-regularization. For a spanwise-jagged Γ (an element on a far branch in deep
-stall), it induces large velocities at the neighbors and amplifies the
-jump in the forces: on Weber 25–50° with `optimization_solver`, C_L roughness
-was 0.27 with `true` against 0.07 with `false` (0.007 vs 0.003 for the smooth
-`analysis_solver` roots, which differ by an offset of about 0.009). Check this
-before blaming the solver or the regularization for noisy polars.
+`run_polarsweep` defaults to `false`. `Uind!` evaluates the induced velocity
+with the physical (not effective) horseshoes. Since 2026-11-27 it applies the
+same regularized operator as the solver when `corewidth[] > 0`:
+u = U₀(FΓ) + U_ε(Γ − FΓ), with the smooth part through the zero-core segment
+kernels used for `Geff`. That's why the lazy `selfUind!(...; precomputed=false)`
+over the effective horseshoes reproduces the precomputed regularized `Geff`
+(test "G matrix precomp"). `regularize=false` forces the exact kernel, and
+`solve_linear` uses it to stay consistent with its unregularized system.
+Before that fix, `Uind!` bypassed the regularization. For a spanwise-jagged Γ
+(an element on a far branch in deep stall) it induced large velocities at the
+neighbors and amplified the jump in the forces: on Weber, 25–50°, with
+`optimization_solver`, the C_L roughness was 0.27 with `true` against 0.07
+with `false`. If polars look noisy, check how the forces are evaluated before
+blaming the solver or the regularization.
 
 ## 2. Assumptions and limitations
 
@@ -345,6 +351,15 @@ Lessons (2026-11-27):
   least-squares methods make small, monotone steps in ‖R‖ and stay on the
   branch they start near. That same caution is what lets them stop at an
   unstable root at the wing-level fold, where ‖R‖ is flat.
+- **Force evaluation interacts with the solver choice** (2026-11-27, after
+  `Uind!` was regularized). The deep-stall root jumps of `optimization_solver`
+  sit at |2y/b| ≈ 0.93–1.0, inside the tip blend where the exact kernel is
+  restored. `Uind!` (physical horseshoes) responds to them more strongly than
+  the effective horseshoes, so `use_Uind_for_force = true` makes the polars 3–7×
+  rougher in C_L (Weber 0.25 vs 0.07; A50K27 0.19 vs 0.03). With
+  `analysis_solver`, both options are smooth (about 0.003). The options differ
+  by ≤ 0.008 in C_L and ≤ 0.009 in C_D below 10°, and by up to 0.03 in deep stall.
+  Table and figure: tutorial section "Choice of Nonlinear Solver".
 - Convergence rate and run time of `analysis_solver` vary between runs on
   A50K27 (94–96% converged, 124–196 s). Keep analysis-solver studies within a
   few minutes.
