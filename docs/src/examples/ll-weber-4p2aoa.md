@@ -236,7 +236,7 @@ to see how to postprocess the spanwise loading that is plotted below)
 |           | Experimental  | FLOWPanel Lifting Line    | Error | `VSPAERO 3D Panel` |
 | --------: | :-----------: | :-----------------------: | :---- |  :----: |
 | $C_L$   | 0.238         | 0.247    | 4.0% | *`0.257`* |
-| $C_D$   | 0.005         | 0.0056    | 11.7% | *`0.0033`* |
+| $C_D$   | 0.005         | 0.0055    | 10.3% | *`0.0033`* |
 
 
 !!! details "Tip"
