@@ -481,7 +481,10 @@ Findings reproduced at v2.1.0:
   In an isolated v2.1.0 area-only trial the 0.25 m and 2.5 m wings both
   gave C_L = 0.312690697 at 4.2° and 0.860822673 at 22° on the 80-strip
   uniform grid. Both closures now use the same geometric area, c |Δℓ·ŝ|,
-  in circulation, source strength and force recovery. The optional dragging
+  in circulation, source strength and force recovery. With 240 wing and 120
+  tail strips per semispan in the rectangular tutorial, fivefold scaling at
+  fixed polar changed angle-mode tail C_L by 1.9e-15 (formerly 0.03143).
+  The optional dragging
   line has a separate smoothed chord denominator in angle mode. Study scripts
   and results are in `single-defects/strip-area.md` under the review directory below.
 - Re-evaluating Weber forces with false → true → false gave C_D
