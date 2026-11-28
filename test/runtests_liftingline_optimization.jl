@@ -83,8 +83,16 @@ v_lvl = 0
 
         # Compute stability derivatives through complex-step
         global h = eps()^2
-        global out_csdaα = pnl.run_liftingline(; optargs..., alpha=Complex(alpha, h), stability_derivatives=false)
-        out_csdaβ = pnl.run_liftingline(; optargs...,   beta=Complex(beta, h), stability_derivatives=false)
+        # NOTE: The complex step is evaluated on the unregularized lifting line
+        #       (`corewidth = 0`). Complex numbers make NonlinearSolve fall back
+        #       from ForwardDiff to approximate (finite-difference or
+        #       ReverseDiff) Jacobians, and with an approximate Jacobian the
+        #       imaginary part of the solution is not driven to convergence (the
+        #       stopping criterion on |R| cannot see imaginary residuals of order
+        #       h). The longer solve path of the regularized lifting line then
+        #       leaves O(1e-13) imaginary noise, which the tiny step h amplifies.
+        global out_csdaα = pnl.run_liftingline(; optargs..., alpha=Complex(alpha, h), corewidth=0, stability_derivatives=false)
+        out_csdaβ = pnl.run_liftingline(; optargs...,   beta=Complex(beta, h), corewidth=0, stability_derivatives=false)
 
         out_csda = (;   CD=real(out_csdaα.CD), CY=real(out_csdaα.CY), CL=real(out_csdaα.CL),
                         Cl=real(out_csdaα.Cl), Cm=real(out_csdaα.Cm), Cn=real(out_csdaα.Cn),
@@ -96,6 +104,7 @@ v_lvl = 0
 
         # Built-in Dual computation of stability derivatives
         global out_dual = pnl.run_liftingline(; optargs..., alpha, stability_derivatives=true)
+        global out_dual0 = pnl.run_liftingline(; optargs..., alpha, corewidth=0, stability_derivatives=true)
 
         # ForwardDiff computation of stability derivatives
         function f(x; stability_derivatives=false, cache=Dict())
@@ -132,14 +141,13 @@ v_lvl = 0
                         dCDdα=out_fd2_j[1, 1], dCYdα=out_fd2_j[2, 1], dCLdα=out_fd2_j[3, 1], dCldα=out_fd2_j[4, 1], dCmdα=out_fd2_j[5, 1], dCndα=out_fd2_j[6, 1],
                         dCDdβ=out_fd2_j[1, 2], dCYdβ=out_fd2_j[2, 2], dCLdβ=out_fd2_j[3, 2], dCldβ=out_fd2_j[4, 2], dCmdβ=out_fd2_j[5, 2], dCndβ=out_fd2_j[6, 2])
 
-        # Reference values
-        # out_ref = out_diff
-        out_ref = out_csda
+        # Reference values: central finite differences of the default
+        # (regularized) lifting line
+        out_ref = out_diff
     
         # Tests
         for (lbl, out, atol) in (
                                 ("Finite Difference", out_diff, 5e-6),
-                                ("CSDA", out_csda, 1e-12),
                                 ("Built-in Duals", out_dual, 5e-6),
                                 ("ForwardDiff w/o built-in Duals", out_fd1, 5e-6),
                                 ("ForwardDiff with built-in Duals", out_fd2, 5e-6),
@@ -162,6 +170,17 @@ v_lvl = 0
                 end
             end
             
+        end
+
+        # Complex step vs. built-in Duals on the unregularized lifting line
+        @testset "CSDA (unregularized)" begin
+            for sym in (:CD, :CY, :CL, :Cl, :Cm, :Cn,
+                        :dCDdα, :dCYdα, :dCLdα, :dCldα, :dCmdα, :dCndα,
+                        :dCDdβ, :dCYdβ, :dCLdβ, :dCldβ, :dCmdβ, :dCndβ)
+                @testset "$sym" begin
+                    @test isapprox(getproperty(out_csda, sym), getproperty(out_dual0, sym); atol=5e-6)
+                end
+            end
         end
         
     end

@@ -108,9 +108,13 @@ deltajoint      = 1.0                           # Joint distance, deltajoint = d
 sigmafactor     = 0.0                           # Dragging line amplification factor (set to -1.0 for rebust post-stall method)
 sigmaexponent   = 1.0                           # Dragging line amplification exponent (no effects if `sigmafactor==0.0`)
 
+corewidth       = :auto                         # (m) Spanwise regularization core size (`:auto` = 0.25 × mean chord; 0 = no regularization)
+glauertmodes    = 12                            # Glauert modes kept with the exact kernel by the spanwise regularization
+tipblend        = (0.90, 0.97)                  # Span range |2y/b| of the smooth tip blend (`nothing` = core + Glauert modes only)
+
                                                 # Nonlinear solver
-solver          = pnl.analysis_solver           # Very robust and physically accurate, but it can take a long time post-stall (not AD compatible)
-# solver        = pnl.optimization_solver       # Robus, fast, and ForwardDiff compatible, but often times it returns the secondary solution that is unphysical post stall
+solver          = pnl.analysis_solver           # Robust least-squares solver: smooth, stable roots into deep stall, but slower (not AD compatible)
+# solver        = pnl.optimization_solver       # Fast and ForwardDiff compatible (use in optimization), but in deep stall (|AOA| > ~30 deg) it may jump between roots
 
 solver_optargs  = (; 
                     abstol = 1e-9,  
@@ -136,6 +140,7 @@ ll = pnl.LiftingLine(
                         discretization,
                         symmetric,
                         deltasb, deltajoint, sigmafactor, sigmaexponent,
+                        corewidth, glauertmodes, tipblend,
                         element_optargs,
                         plot_discretization = true,
                         )

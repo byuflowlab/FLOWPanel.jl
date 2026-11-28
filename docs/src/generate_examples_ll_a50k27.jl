@@ -48,13 +48,18 @@ open(joinpath(output_path, output_name*".md"), "w") do fout
     println(fout, """
     ```@raw html
     <span style="font-size: 0.9em; color:gray;"><i>
-        Run time: ~7 seconds, evaluated 202 AOAs with 86% success rate. <br>
+        Run time: ~2 minutes, evaluated 202 AOAs with 96% success rate. <br>
     </i></span>
     <br><br>
     ```
     (see the complete example under
     [examples/liftingline_a50k27.jl](https://github.com/byuflowlab/FLOWPanel.jl/blob/master/examples/liftingline_a50k27.jl)
     to see how to postprocess the spanwise loading that is plotted below)
+
+    This example uses `pnl.analysis_solver`, which takes most of the run time.
+    `pnl.optimization_solver` runs the same sweep in ~15 seconds and gives the
+    same polars except in deep stall, where it scatters between roots (see
+    [Choice of Nonlinear Solver](ll-weber-aoasweep.md#Choice-of-Nonlinear-Solver)).
 
     ```@raw html
     <center>
