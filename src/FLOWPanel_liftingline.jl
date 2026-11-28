@@ -43,7 +43,7 @@ import LaTeXStrings: @L_str
 # ------------ HEADERS ---------------------------------------------------------
 for header_name in ["stripwise", "liftingline", "regularization",
                     "linearsolver", "nonlinearsolver",
-                    "postprocess", "polarsweep", "utils",
+                    "multisurface", "postprocess", "polarsweep", "utils",
                     "optimization"
                     ]
 

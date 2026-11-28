@@ -8,6 +8,7 @@ import Printf: @printf
 import FLOWPanel as pnl
 import FLOWPanel: mean, norm, dot, cross
 
+import ForwardDiff
 import ForwardDiff: Dual, Partials, value, partials
 
 try
@@ -19,6 +20,72 @@ v_lvl = 0
 
 
 @testset verbose=verbose "Lifting Line Solver Tests" begin
+
+    @testset "Signed load coefficients and span derivatives" begin
+        chord, rho, speed = 0.5, 1.225, 30.0
+        q = rho * speed^2 / 2
+        section = (1, alpha -> 0.1*alpha, zero, zero, alpha -> 0.1*alpha, 0.0)
+        foils = [(eta, section, pnl.FunctionalAirfoil) for eta in (0.0, 1.0)]
+        function rectangular_wing(b; sweep=0.0)
+            return pnl.LiftingLine{typeof(b)}(foils; b,
+                chord_distribution=[0.0 chord/b; 1.0 chord/b],
+                sweep_distribution=[0.0 sweep; 1.0 sweep],
+                discretization=[(1.0, 4, 1.0, false)], sigmafactor=0.0, corewidth=0.0,
+                plot_discretization=false,
+                element_optargs=(; extrapolatepolar=false, plot_polars=false, verbose=false))
+        end
+
+        b = 2.5
+        wing = rectangular_wing(b)
+        D, S, L = [1.,0.,0.], [0.,1.,0.], [0.,0.,1.]
+        U = repeat(speed*D, 1, wing.nelements)
+        solution, _ = pnl.solve(wing, U; aoas_initial_guess=0.0)
+        @test pnl.SimpleNonlinearSolve.SciMLBase.successful_retcode(solution)
+        unloaded = pnl.calc_forcemoment_coefficients(wing, U, speed*D, rho, chord, b)
+        @test all(iszero, (unloaded.CL, unloaded.CD, unloaded.CY, unloaded.Cl,
+                          unloaded.Cm, unloaded.Cn, unloaded.CLaero, unloaded.CDi, unloaded.CYaero))
+        function signed_coefficients(load)
+            fm = (; X0=zeros(3), Dhat=D, Shat=S, Lhat=L, lhat=D, mhat=S, nhat=L,
+                lift=load*L, drag=load*D, side=load*S, liftaero=load*L,
+                dragi=load*D, sideaero=load*S, roll=load*D, pitch=load*S, yaw=load*L)
+            c = pnl.calc_forcemoment_coefficients(wing, U, speed*D, rho, chord, b; forcesmoments=fm)
+            return [c.CL, c.CD, c.CY, c.CLaero, c.CDi, c.CYaero, c.Cl, c.Cm, c.Cn]
+        end
+        slopes = [ones(6); fill(1/chord, 3)] / (q*b*chord)
+        @test all(iszero, signed_coefficients(0.0))
+        for load in (-1.0, 1.0)
+            @test signed_coefficients(load) ≈ load*slopes
+        end
+        h = 1e-5
+        @test ForwardDiff.derivative(signed_coefficients, 0.0) ≈ slopes
+        @test imag.(signed_coefficients(1e-20im))/1e-20 ≈ slopes
+        @test (signed_coefficients(h)-signed_coefficients(-h))/(2h) ≈ slopes
+
+        # Prescribed loads isolate the strip quadrature from the nonlinear solver.
+        cl, cm = 0.4, -0.06
+        function strip_loads(b)
+            ll = rectangular_wing(b)
+            ll.Us[1,:] .= speed
+            F = zero(ll.Us)
+            M = zeros(eltype(F), 3)
+            pnl.calcfield_F!(F, ll, fill(cl,ll.nelements), zero(ll.aoas), rho; addfield=false)
+            pnl.calcfield_Mtot!(M, ll, zeros(3), ll.midpoints, zero(F), fill(cm,ll.nelements),
+                                ll.chords, rho; addfield=false)
+            # Distribute a prescribed 1 N per strip to test the inverse width independently.
+            f = pnl.calcfield_f!(zero(F), ll, ones(size(F)); addfield=false)
+            return [sum(view(F,3,:)), M[2], f[3,1]]
+        end
+        exact = [q*chord*cl, q*chord^2*cm, -wing.nelements/b^2]
+        @test ForwardDiff.derivative(strip_loads, b) ≈ exact
+        @test imag.(strip_loads(complex(b,1e-20)))/1e-20 ≈ exact
+        @test (strip_loads(b+h)-strip_loads(b-h))/(2h) ≈ exact
+
+        # A fixed tip setback changes the unit filament's projection as span varies.
+        effective_nodes(b) = rectangular_wing(b; sweep=atand(0.6/b)).effective_horseshoes
+        dnodes = ForwardDiff.derivative(effective_nodes, b)
+        @test imag.(effective_nodes(complex(b,1e-20)))/1e-20 ≈ dnodes
+        @test (effective_nodes(b+h)-effective_nodes(b-h))/(2h) ≈ dnodes
+    end
 
     @testset "Swept wing validation" begin
 
@@ -363,9 +430,8 @@ v_lvl = 0
             @test err_CL_linear <= 0.03
             @test err_CD_linear <= 0.50
             @test err_Cm_linear <= 0.12
-            # NOTE: the default spanwise regularization (smooth tip blend) raises
-            #       the CL and CD errors at 4.2 deg from 3.7% and 10.9% to 4.1% and
-            #       11.8% relative to the unregularized lifting line
+            # The geometric strip area and default smooth tip blend give CL and
+            # CD errors of 4.1% and 9.9% against the 4.2 deg measurements.
             @test err_CL_nonlinear <= 0.045
             @test err_CD_nonlinear <= 0.125
             @test err_Cm_nonlinear <= 0.06
@@ -468,15 +534,16 @@ v_lvl = 0
         #     println("$(sym)_ref = $(val)")
         # end
 
-        CL_ref = 0.2478989350454466
-        CD_ref = 0.005547382257066743
-        Cm_ref = -0.3589686366453243
-        dCLdα_ref = 0.06796250572638889
-        dCDdα_ref = 0.001946915396260096
-        dCmdα_ref = -0.09978407855460365
-        dCLdβ_ref = 0.00021999553215452277
-        dCDdβ_ref = -6.539731658310483e-6
-        dCmdβ_ref = -0.0003376811070184519
+        # Weber wing with geometric strip areas in the circulation closure
+        CL_ref = 0.24797615149038804
+        CD_ref = 0.005519288022282757
+        Cm_ref = -0.359184134641207
+        dCLdα_ref = 0.067987715160678
+        dCDdα_ref = 0.0019311791492278507
+        dCmdα_ref = -0.09985307200889298
+        dCLdβ_ref = 0.0002200792522921531
+        dCDdβ_ref = -6.599211634299645e-6
+        dCmdβ_ref = -0.00033791865736883237
 
         #Tests
         @testset "Stability derivatives" begin

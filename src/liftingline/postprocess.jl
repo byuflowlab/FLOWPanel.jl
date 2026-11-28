@@ -9,6 +9,15 @@
   * License     : MIT License
 =###############################################################################
 
+function _wind_side_axis(drag)
+    # The usual wind side axis is the projection of body y onto the plane
+    # normal to the wind. Choose body x at a purely spanwise freestream.
+    x, y, z = drag
+    longitudinal = sqrt(x*x + z*z)
+    iszero(longitudinal) && return [one(y), zero(y), zero(y)]
+    return [-x*y/longitudinal, longitudinal, -z*y/longitudinal]
+end
+
 """
 Calculate forces and moments of this lifting line.
 
@@ -35,7 +44,7 @@ function calc_forcesmoments(ll::LiftingLine,
 
                             # Unit vectors
                             Dhat = Uinf_ref/norm(Uinf_ref), # Drag direction
-                            Shat = [0, 1, 0],           # Span direction
+                            Shat = _wind_side_axis(Dhat), # Wind side direction
                             Lhat = cross(Dhat, Shat),   # Lift direction
 
                             lhat = Dhat,                # Rolling direction
@@ -59,14 +68,14 @@ function calc_forcesmoments(ll::LiftingLine,
     # Convert velocity to effective swept velocity
     # NOTE: Forces are most accurate with the velocity from the original horseshoes,
     #       as done in the conditional statement here
+    velocities = copy(ll.Us)
     if use_Uind_for_force
-        ll.Us .= Uinfs
-        Uind!(ll, ll.midpoints, ll.Us)
+        velocities .= Uinfs .+ ll.external_induction
+        Uind!(ll, ll.midpoints, velocities)
     end
-    calc_UΛs!(ll, ll.Us)
+    calc_UΛs!(ll, velocities)
 
-    # Force per stripwise element integrating lift and drag coefficient
-    calcfield_F(ll, rho)
+    calcfield_F(ll, rho; velocities)
 
     # Integrated force
     Ftot = calcfield_Ftot(ll)
@@ -81,7 +90,7 @@ function calc_forcesmoments(ll::LiftingLine,
     # Repeat calculation for aero-only lift and drag
     calcfield_cl(ll; aero=true)
     calcfield_cd(ll; aero=true)
-    calcfield_F(ll, rho; aero=true)
+    calcfield_F(ll, rho; aero=true, velocities)
     Ftotaero = calcfield_Ftot(ll; aero=true)
     LDSaero = calcfield_LDS(ll, Lhat, Dhat, Shat; aero=true)
 
@@ -90,7 +99,7 @@ function calc_forcesmoments(ll::LiftingLine,
     Saero = LDSaero[:, 3]
 
     # Integrated moment
-    Mtot = calcfield_Mtot(ll, X0, rho)
+    Mtot = calcfield_Mtot(ll, X0, rho; velocities)
 
     # Moment decomposed into axes
     lmn = calcfield_lmn(ll, lhat, mhat, nhat)
@@ -109,7 +118,7 @@ function calc_forcesmoments(ll::LiftingLine,
         s = lds[3, :]
 
         # Pitching moment distribution (moment per unit span)
-        ms = calcfield_m(ll, rho)
+        ms = calcfield_m(ll, rho; velocities)
 
         moment = decompose(ms, lhat, mhat)
         mx = moment[1, :]
@@ -132,10 +141,36 @@ function calc_forcesmoments(ll::LiftingLine,
 end
 
 """
-Same than `calc_forcesmoments` but converting forces and moments to 
-non-dimensional coefficients.
+    calc_forcesmoments(system::MultiLiftingLine, Uinfs, Uinf_ref, rho; X0, ...)
+
+Integrate dimensional loads about a common world-frame reference point. The
+returned `surfaces` dictionary contains the dimensional loads on each surface.
+Children also retain their coupled solution and can be postprocessed directly.
 """
-function calc_forcemoment_coefficients(ll::LiftingLine, 
+function calc_forcesmoments(sys::MultiLiftingLine, Uinfs::AbstractMatrix,
+                            Uinf_ref::AbstractVector, rho::Number;
+                            X0=zeros(3), distributions=nothing, kwargs...)
+    size(Uinfs) == (3,sys.nelements) || throw(DimensionMismatch("inflow size must match system"))
+    per_surface = map(sys.surfaces, Tuple(sys.ranges)) do s,rows
+        calc_forcesmoments(s,view(Uinfs,:,rows),Uinf_ref,rho; X0, distributions, kwargs...)
+    end
+    axes = first(per_surface)
+    sumload(k) = sum(getproperty(f,k) for f in per_surface)
+    return (; Ftot=sumload(:Ftot), Mtot=sumload(:Mtot), Ftotaero=sumload(:Ftotaero),
+            lift=sumload(:lift), drag=sumload(:drag), side=sumload(:side), roll=sumload(:roll),
+            pitch=sumload(:pitch), yaw=sumload(:yaw), liftaero=sumload(:liftaero),
+            dragi=sumload(:dragi), sideaero=sumload(:sideaero), X0,
+            axes.Dhat, axes.Shat, axes.Lhat, axes.lhat, axes.mhat, axes.nhat,
+            surfaces=Dict(zip(sys.names,per_surface)))
+end
+
+"""
+Return signed force and moment coefficients by projecting the dimensional
+loads onto their unit reporting axes. At positive dynamic pressure and
+reference area, a zero component gives a zero coefficient. All three moment
+coefficients use the reference chord.
+"""
+function calc_forcemoment_coefficients(ll::Union{LiftingLine,MultiLiftingLine},
                                             Uinfs::AbstractMatrix,              # Local inflow velocity
                                             Uinf_ref::AbstractVector,           # (m/s) reference freestream velocity vector
                                             rho::Number,                        # (kg/m^3) air density
@@ -167,53 +202,28 @@ function calc_forcemoment_coefficients(ll::LiftingLine,
     # Fetch aero-only forces
     (; liftaero, dragi, sideaero) = forcesmoments
 
-    # Coefficients
-    # CL = sign(dot(lift, Lhat)) * norm(lift) / (q*Aref)
-    # CD = sign(dot(drag, Dhat)) * norm(drag) / (q*Aref)
-    # CY = sign(dot(side, Shat)) * norm(side) / (q*Aref)
-    
-    # Cl = sign(dot(roll, lhat)) * norm(roll) / (q*Aref*cref)
-    # Cm = sign(dot(pitch, mhat)) * norm(pitch) / (q*Aref*cref)
-    # Cn = sign(dot(yaw, nhat)) * norm(yaw) / (q*Aref*cref)
-
-    # Complex-safe version of `sign`
-    sgnCL = dot(lift, Lhat) / sqrt(dot(lift, Lhat)^2)
-    sgnCD = dot(drag, Dhat) / sqrt(dot(drag, Dhat)^2)
-    sgnCY = dot(side, Shat) / sqrt(dot(side, Shat)^2)
-    
-    sgnCl = dot(roll, lhat) / sqrt(dot(roll, lhat)^2)
-    sgnCm = dot(pitch, mhat) / sqrt(dot(pitch, mhat)^2)
-    sgnCn = dot(yaw, nhat) / sqrt(dot(yaw, nhat)^2)
-
-    sgnCLaero = dot(liftaero, Lhat) / sqrt(dot(liftaero, Lhat)^2)
-    sgnCDi = dot(dragi, Dhat) / sqrt(dot(dragi, Dhat)^2)
-    sgnCYaero = dot(sideaero, Shat) / sqrt(dot(sideaero, Shat)^2)
-
-    CL = sgnCL * norm(lift) / (q*Aref)
-    CD = sgnCD * norm(drag) / (q*Aref)
-    CY = sgnCY * norm(side) / (q*Aref)
-
-    CLaero = sgnCLaero * norm(liftaero) / (q*Aref)
-    CDi = sgnCDi * norm(dragi) / (q*Aref)
-    CYaero = sgnCYaero * norm(sideaero) / (q*Aref)
-    
-    Cl = sgnCl * norm(roll) / (q*Aref*cref)
-    Cm = sgnCm * norm(pitch) / (q*Aref*cref)
-    Cn = sgnCn * norm(yaw) / (q*Aref*cref)
+    # Signed projections are differentiable through zero. Keep FLOWPanel's
+    # existing chord-based convention for all three moment coefficients.
+    CL = dot(lift, Lhat) / (q*Aref)
+    CD = dot(drag, Dhat) / (q*Aref)
+    CY = dot(side, Shat) / (q*Aref)
+    CLaero = dot(liftaero, Lhat) / (q*Aref)
+    CDi = dot(dragi, Dhat) / (q*Aref)
+    CYaero = dot(sideaero, Shat) / (q*Aref)
+    Cl = dot(roll, lhat) / (q*Aref*cref)
+    Cm = dot(pitch, mhat) / (q*Aref*cref)
+    Cn = dot(yaw, nhat) / (q*Aref*cref)
 
     # Non-dimensional force and moment distributions
     if !isnothing(distributions)
-
-        distrs = distributions[end]
-
-        spanposition = distrs.spanposition
-        cl = distrs.lift_distribution / (q*Aref/bref)
-        cd = distrs.drag_distribution / (q*Aref/bref)
-        cy = distrs.side_distribution / (q*Aref/bref)
-
-        nondim_distrs = (; spanposition, cl, cd, cy)
-
-        distributions[end] = merge(distrs, nondim_distrs)
+        count = ll isa MultiLiftingLine ? length(ll.surfaces) : 1
+        for i in lastindex(distributions)-count+1:lastindex(distributions)
+            d = distributions[i]
+            scale = q*Aref/bref
+            distributions[i] = merge(d, (; cl=d.lift_distribution/scale,
+                                            cd=d.drag_distribution/scale,
+                                            cy=d.side_distribution/scale))
+        end
     end
 
     # Outputs
@@ -515,7 +525,7 @@ sections.
 function calcfield_F!(out::AbstractMatrix, ll::LiftingLine{R}, 
                         cls::AbstractVector, cds::AbstractVector, rho::Number;
                         aero=false,
-                        addfield=true, fieldname=aero ? "faero" : "f") where R
+                        velocities=ll.Us, addfield=true, fieldname=aero ? "faero" : "f") where R
 
     # Error cases
     @assert size(out, 1)==3 && size(out, 2)==ll.nelements ""*
@@ -533,18 +543,12 @@ function calcfield_F!(out::AbstractMatrix, ll::LiftingLine{R},
     for ei in 1:ll.nelements                # Iterate over stripwise elements
 
         # Velocity
-        U1 = ll.Us[1, ei]
-        U2 = ll.Us[2, ei]
-        U3 = ll.Us[3, ei]
+        U1 = velocities[1, ei]
+        U2 = velocities[2, ei]
+        U3 = velocities[3, ei]
         magU = sqrt(U1^2 + U2^2 + U3^2)
 
-        # Lifting filament length
-        dl1 = ll.horseshoes[1, 3, ei] - ll.horseshoes[1, 2, ei]
-        dl2 = ll.horseshoes[2, 3, ei] - ll.horseshoes[2, 2, ei]
-        dl3 = ll.horseshoes[3, 3, ei] - ll.horseshoes[3, 2, ei]
-
-        # Span length of this element
-        ds = abs(dl1*ll.spans[1, ei] + dl2*ll.spans[2, ei] + dl3*ll.spans[3, ei])
+        ds = _strip_width(ll, ei)
 
         # Dynamic pressure
         q = 0.5*rho*magU^2
@@ -667,13 +671,7 @@ function calcfield_f!(out::AbstractMatrix, ll::LiftingLine, Fs::AbstractMatrix;
 
     for ei in 1:ll.nelements                # Iterate over stripwise elements
 
-        # Lifting filament length
-        dl1 = ll.horseshoes[1, 3, ei] - ll.horseshoes[1, 2, ei]
-        dl2 = ll.horseshoes[2, 3, ei] - ll.horseshoes[2, 2, ei]
-        dl3 = ll.horseshoes[3, 3, ei] - ll.horseshoes[3, 2, ei]
-
-        # Span length of this element
-        ds = abs(dl1*ll.spans[1, ei] + dl2*ll.spans[2, ei] + dl3*ll.spans[3, ei])
+        ds = _strip_width(ll, ei)
 
         for i in 1:3
             out[i, ei] += Fs[i, ei] / ds
@@ -757,7 +755,7 @@ function calcfield_Mtot!(out::AbstractVector, ll::LiftingLine,
                             Fs::AbstractMatrix, 
                             cmΛs::AbstractVector, chords::AbstractVector,
                             rho::Number;
-                            fieldname="Mtot", addfield=true)
+                            fieldname="Mtot", velocities=ll.Us, addfield=true)
     # Error case
     @assert length(out)==3 ""*
         "Invalid `out` vector. Expected length 3; got $(length(out))."
@@ -787,18 +785,12 @@ function calcfield_Mtot!(out::AbstractVector, ll::LiftingLine,
         sweep = calc_sweep(ll, ei)
 
         # Velocity
-        U1 = ll.Us[1, ei]
-        U2 = ll.Us[2, ei]
-        U3 = ll.Us[3, ei]
+        U1 = velocities[1, ei]
+        U2 = velocities[2, ei]
+        U3 = velocities[3, ei]
         magU = sqrt(U1^2 + U2^2 + U3^2)
 
-        # Lifting filament length
-        dl1 = ll.horseshoes[1, 3, ei] - ll.horseshoes[1, 2, ei]
-        dl2 = ll.horseshoes[2, 3, ei] - ll.horseshoes[2, 2, ei]
-        dl3 = ll.horseshoes[3, 3, ei] - ll.horseshoes[3, 2, ei]
-
-        # Span length of this element
-        ds = abs(dl1*ll.spans[1, ei] + dl2*ll.spans[2, ei] + dl3*ll.spans[3, ei])
+        ds = _strip_width(ll, ei)
 
         # Dynamic pressure
         q = 0.5*rho*magU^2
@@ -953,7 +945,7 @@ end
 function calcfield_m!(out::AbstractMatrix, ll::LiftingLine,
                             cmΛs::AbstractVector, chords::AbstractVector,
                             rho::Number;
-                            fieldname="m", addfield=true)
+                            fieldname="m", velocities=ll.Us, addfield=true)
     # Error case
     @assert size(out, 1)==3 && size(out, 2)==ll.nelements ""*
         "Invalid `out` matrix."*
@@ -969,18 +961,12 @@ function calcfield_m!(out::AbstractMatrix, ll::LiftingLine,
         sweep = calc_sweep(ll, ei)
 
         # Velocity
-        U1 = ll.Us[1, ei]
-        U2 = ll.Us[2, ei]
-        U3 = ll.Us[3, ei]
+        U1 = velocities[1, ei]
+        U2 = velocities[2, ei]
+        U3 = velocities[3, ei]
         magU = sqrt(U1^2 + U2^2 + U3^2)
 
-        # Lifting filament length
-        dl1 = ll.horseshoes[1, 3, ei] - ll.horseshoes[1, 2, ei]
-        dl2 = ll.horseshoes[2, 3, ei] - ll.horseshoes[2, 2, ei]
-        dl3 = ll.horseshoes[3, 3, ei] - ll.horseshoes[3, 2, ei]
-
-        # Span length of this element
-        ds = abs(dl1*ll.spans[1, ei] + dl2*ll.spans[2, ei] + dl3*ll.spans[3, ei])
+        ds = _strip_width(ll, ei)
 
         # Dynamic pressure
         q = 0.5*rho*magU^2

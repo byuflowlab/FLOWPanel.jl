@@ -81,18 +81,15 @@ v_lvl = 0
                         dCldβ=(out_p2.Cl-out_m2.Cl)/(2*dbeta), dCmdβ=(out_p2.Cm-out_m2.Cm)/(2*dbeta), dCndβ=(out_p2.Cn-out_m2.Cn)/(2*dbeta),
                     )
 
-        # Compute stability derivatives through complex-step
+        # Compute stability derivatives through complex-step. On this case the
+        # Jacobian-free DFSane solve converges the imaginary perturbation too.
+        # The optimization polyalgorithm can return a converged real root while
+        # its imaginary component remains inaccurate relative to the tiny step.
         global h = eps()^2
-        # NOTE: The complex step is evaluated on the unregularized lifting line
-        #       (`corewidth = 0`). Complex numbers make NonlinearSolve fall back
-        #       from ForwardDiff to approximate (finite-difference or
-        #       ReverseDiff) Jacobians, and with an approximate Jacobian the
-        #       imaginary part of the solution is not driven to convergence (the
-        #       stopping criterion on |R| cannot see imaginary residuals of order
-        #       h). The longer solve path of the regularized lifting line then
-        #       leaves O(1e-13) imaginary noise, which the tiny step h amplifies.
-        global out_csdaα = pnl.run_liftingline(; optargs..., alpha=Complex(alpha, h), corewidth=0, stability_derivatives=false)
-        out_csdaβ = pnl.run_liftingline(; optargs...,   beta=Complex(beta, h), corewidth=0, stability_derivatives=false)
+        cs_opts = (; corewidth=0, stability_derivatives=false, solver=pnl.SimpleNonlinearSolve.SimpleDFSane())
+        global out_csdaα = pnl.run_liftingline(; optargs..., alpha=Complex(alpha, h), cs_opts...)
+        out_csdaβ = pnl.run_liftingline(; optargs..., beta=Complex(beta, h), cs_opts...)
+        @test out_csdaα.success && out_csdaβ.success
 
         out_csda = (;   CD=real(out_csdaα.CD), CY=real(out_csdaα.CY), CL=real(out_csdaα.CL),
                         Cl=real(out_csdaα.Cl), Cm=real(out_csdaα.Cm), Cn=real(out_csdaα.Cn),
@@ -179,6 +176,22 @@ v_lvl = 0
                         :dCDdβ, :dCYdβ, :dCLdβ, :dCldβ, :dCmdβ, :dCndβ)
                 @testset "$sym" begin
                     @test isapprox(getproperty(out_csda, sym), getproperty(out_dual0, sym); atol=5e-6)
+                end
+            end
+        end
+
+        # Also exercise the optimization polyalgorithm. With a real zero
+        # initial guess this attached-flow case resolves a 1e-6 degree step.
+        @testset "CSDA with optimization_solver (unregularized)" begin
+            hopt = 1e-6
+            for (angles, suffix) in (((; alpha=complex(alpha,hopt)), "dα"),
+                                     ((; beta=complex(beta,hopt)), "dβ"))
+                cs = pnl.run_liftingline(; optargs..., angles..., corewidth=0,
+                                         aoas_initial_guess=0.0, stability_derivatives=false)
+                @test cs.success
+                for sym in (:CD, :CY, :CL, :Cl, :Cm, :Cn)
+                    expected = getproperty(out_dual0, Symbol("d",sym,suffix))
+                    @test isapprox(imag(getproperty(cs,sym))/hopt, expected; atol=5e-6)
                 end
             end
         end

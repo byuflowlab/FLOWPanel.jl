@@ -134,7 +134,7 @@ open(joinpath(output_path, output_name*"-aoasweep.md"), "w") do fout
     println(fout, """
     ```@raw html
     <span style="font-size: 0.9em; color:gray;"><i>
-        Run time: ~12 seconds, evaluated 208 AOAs with 100% success rate. <br>
+        The nonlinear solver converged at all 208 angles in this sweep. <br>
     </i></span>
     <br><br>
     ```
@@ -245,9 +245,10 @@ open(joinpath(output_path, output_name*"-aoasweep.md"), "w") do fout
         Levenberg–Marquardt, trust region). Slower and not compatible with dual
         numbers (use ImplicitAD instead), but more robust in deep stall.
 
-    The figure below compares both solvers on the full sweeps of this
-    tutorial and of the [A50K27 wing](ll-a50k27.md), each with the two ways of
-    evaluating the forces (see below). Full ±50° sweeps took 6 s (Weber) and
+    The figure and both tables below report a FLOWPanel v2.1.0 comparison of
+    this tutorial and the [A50K27 wing](ll-a50k27.md). That version smoothed
+    the projected strip width in the circulation closure. The current solver
+    uses the geometric width. In the v2.1.0 comparison, full ±50° sweeps took 6 s (Weber) and
     15 s (A50K27) with `optimization_solver`, against 12 s and 2 min with
     `analysis_solver`, which converged at 100% and 96% of the angles.
     Both give the same solution in attached flow and mild stall

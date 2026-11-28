@@ -8,6 +8,7 @@ include("runtests_grid.jl")
 include("runtests_solvers.jl")
 include("runtests_solvers2.jl")
 include("runtests_liftingline.jl")
+include("runtests_liftingline_multisurface.jl")
 include("runtests_liftingline_optimization.jl")
 # include("runtests_liftingline_optimization_snopt.jl")
 

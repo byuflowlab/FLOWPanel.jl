@@ -66,6 +66,8 @@ function run_liftingline(;
         # ------------------ GEOMETRY PARAMETERS ---------------------------------------
         
         # High-level parameters
+        origin          = nothing,                      # Root translation in world coordinates (m)
+        orientation     = nothing,                      # Proper rotation from surface axes to world axes
         b::R5           = 98*0.0254,                    # (m) wing span
         
         # Discretization parameters
@@ -147,6 +149,7 @@ function run_liftingline(;
         # solver        = NonlinearSolve.SIAMFANLEquationsJL(method = :newton, autodiff=ADTypes.AutoForwardDiff()), # Also robust in linear and mild stall regions, but much faster
         # solver        = NonlinearSolve.NonlinearSolve.FastShortcutNLLSPolyalg(; autodiff = ADTypes.AutoForwardDiff(), vjp_autodiff = ADTypes.AutoForwardDiff(), jvp_autodiff = ADTypes.AutoForwardDiff()) # Very robust, but it can take a long time. Not ForwardDiff nor CSDA compatible
         # solver        = NonlinearSolve.NonlinearSolve.FastShortcutNonlinearPolyalg(; autodiff = ADTypes.AutoForwardDiff(), vjp_autodiff = ADTypes.AutoForwardDiff(), jvp_autodiff = ADTypes.AutoForwardDiff(), prefer_simplenonlinearsolve = Val(true)) # 100% convergence, and super fast, but it might return the wrong solution. ForwardDiff compatible (though solver might be a bit noise, so set optimizer tol ~5e-5)
+        closure         = :angle,                       # :full_speed also solves for projected speed / upstream speed
         solver          = optimization_solver,
         
         solver_optargs  = (; 
@@ -196,6 +199,8 @@ function run_liftingline(;
     # NOTE: In these dual numbers we will implicitely defined the first partial to be 
     #       the derivative w.r.t. angle of attack and the second partial to be
     #       the derivative w.r.t. sideslip angle
+    isnothing(origin) || (NumType = promote_type(NumType, eltype(origin)))
+    isnothing(orientation) || (NumType = promote_type(NumType, eltype(orientation)))
     if stability_derivatives
 
         # Promote the primals of alpha and beta
@@ -232,7 +237,7 @@ function run_liftingline(;
     # ------------------ GENERATE GEOMETRY -------------------------------------
 
     # Arguments for geometry generation
-    geom_optargs = (; b, chord_distribution, twist_distribution,
+    geom_optargs = (; b, origin, orientation, chord_distribution, twist_distribution,
                                         sweep_distribution, dihedral_distribution,
                                         spanaxis_distribution,
                                         discretization,
@@ -294,7 +299,7 @@ function run_liftingline(;
     # Run solver
     result, solver_cache = solve(ll, Uinfs; 
                                         debug=plot_convergence,      # `true` returns the residual rms
-                                        aoas_initial_guess, 
+                                        aoas_initial_guess, closure,
                                         align_joints_with_Uinfs, 
                                         solver, solver_optargs,
                                         solver_cache=cache["solver_cache"][NumType],

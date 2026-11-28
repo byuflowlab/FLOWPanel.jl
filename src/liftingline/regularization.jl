@@ -30,7 +30,7 @@
 Core factor of a Gaussian (Lamb-Oseen) regularized vortex filament,
 ``K(r) = 1 - \\exp(-r^2/\\varepsilon^2)``, where `dist2` is ``r^2``.
 """
-_corefactor(dist2, corewidth) = corewidth > 0 ? 1 - exp(-dist2/corewidth^2) : one(dist2)
+_corefactor(dist2, corewidth) = corewidth > 0 ? -expm1(-dist2/corewidth^2) : one(dist2)
 
 """
     _U_coresegment(xa, xb, x, strength, corewidth)
@@ -147,7 +147,7 @@ contribution) plus a semi-infinite horseshoe shed from the trailing-edge nodes
 1 and 4 along `Dinfs` (wake contribution), as in [`calc_Geff!`](@ref).
 """
 function calc_Geff_core!(Geff::AbstractArray{<:Number, 3},
-                            effective_horseshoes::AbstractArray{<:Number, 4},
+                            effective_horseshoes::AbstractArray{<:Number},
                             Dinfs::AbstractArray{<:Number, 3},
                             midpoints::AbstractMatrix,
                             swepttangents::AbstractMatrix, lines::AbstractMatrix,
@@ -158,13 +158,13 @@ function calc_Geff_core!(Geff::AbstractArray{<:Number, 3},
 
     ground = isfinite(norm(ground_position)) ? (Tuple(ground_position), Tuple(ground_normal)) : nothing
 
-    Threads.@threads for mi in 1:nelements                     # Iterate over midpoints
+    Threads.@threads for mi in axes(midpoints, 2)                     # Iterate over midpoints
 
         x = (midpoints[1, mi], midpoints[2, mi], midpoints[3, mi])
 
         for ei in 1:nelements                                  # Iterate over effective horseshoes
 
-            H = view(effective_horseshoes, :, :, ei, mi)
+            H = view(_horseshoes_at(effective_horseshoes, mi), :, :, ei)
             node(k) = (H[1, k], H[2, k], H[3, k])
 
             u = _U_coresegment_ground(node(1), node(2), x, 0.0, corewidth, nothing)   # Zero of the right type
@@ -270,6 +270,11 @@ the blend (``F = P``).
 function calc_Freg!(Freg::AbstractMatrix, horseshoes::AbstractArray{<:Number, 3},
                         nelements::Int, glauertmodes::Int, tipblend)
 
+    if glauertmodes >= nelements
+        # The sampled sine basis already spans all strip strengths.
+        copyto!(Freg, I(nelements))
+        return Freg
+    end
     ds = [sqrt((horseshoes[1, 3, j] - horseshoes[1, 2, j])^2 +
                (horseshoes[2, 3, j] - horseshoes[2, 2, j])^2 +
                (horseshoes[3, 3, j] - horseshoes[3, 2, j])^2) for j in 1:nelements]

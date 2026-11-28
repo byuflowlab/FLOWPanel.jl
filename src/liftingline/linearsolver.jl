@@ -19,6 +19,8 @@ function solve_linear(self::LiftingLine, Uinfs::AbstractMatrix;
                         addfields=true, raise_warn=false,
                         optargs...)
 
+    fill!(self.external_induction, 0)
+
     # Update semi-infinite wake to align with freestream
     calc_Dinfs!(self, Uinfs)
 

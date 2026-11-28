@@ -48,8 +48,9 @@ What each one contributed to the formulation, so you know where to look.
   doi:10.2514/1.J053530. Γ- vs α-based coupling; artificial viscosity.
 - **Chreim, J. R., et al.** (2023). Verification & Validation of Lifting Line
   α- and Γ-Formulations for 3-D Planforms under Viscous Flows. *Aeronaut. J.*
-  127(1314), 1473–1490, doi:10.1017/aer.2023.9. The Γ formulation converges
-  poorly for non-straight quarter-chord lines; the α formulation is adequate.
+  127(1314), 1473–1490, doi:10.1017/aer.2023.9. The Γ and α comparisons also
+  change the control-point and force placement. Read the tested formulations
+  together when interpreting their behavior on swept quarter-chord lines.
 - **Gross, A., Fasel, H. F., and Gaster, M.** (2015). Criterion for Spanwise
   Spacing of Stall Cells. *AIAA J.* 53(1), 272–275. Stall cells span several
   chords: grid-scale cells are spurious.
@@ -106,3 +107,17 @@ What each one contributed to the formulation, so you know where to look.
   64₁-612 sections. A50K27 validation case.
 - **Sharpe, P. D.** (2021). AeroSandbox (MIT MS thesis) and NeuralFoil:
   comparison code and the A50K27 section polar.
+
+## Multi-surface validation
+
+- **Shah, S. H. R.** (2023). [Aerodynamics of Wings in Tandem at Low Reynolds Numbers](https://auetd.auburn.edu/handle/10415/9101).
+  Figs. 2.12–2.14 and 6.6–6.7 give balance uncertainty, isolated behavior
+  and two-way changes in lift with incidence, stagger and gap.
+- **Silverstein, A., Katzoff, S. and Bullivant, W. K.** (1939).
+  [Downwash and Wake Behind Plain and Flapped Airfoils](https://ntrs.nasa.gov/citations/19930091726), NACA TR 651.
+  Independent measurements of the downwash angle and wake characteristics at
+  downstream stations. The companion TR 648 presents design charts.
+- **Scherrer, M.** (2008), [Jibe2 model aerodynamic prediction workshop](https://sailplane-matscherrer.blogspot.com/2008/01/model-aerodynamic-prediction-workshop.html);
+  [flow5 model comparisons](https://flow5.tech/docs/flow5_doc/Validation/Jibe2.html) (2020).
+  Full-airframe benchmark with propeller off, balance loads, and comparisons
+  with fuselage, viscous and wake modeling variants.

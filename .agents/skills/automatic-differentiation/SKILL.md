@@ -78,8 +78,8 @@ gradients without any warning.
 
 - `abs`, `max`, `min`, `clamp`, `if x > a` on input-dependent values: use
   smooth versions (`FLOWMath.abs_smooth(x, δ)`, `ksmax`, `sigmoid_blend`)
-  where the kink can be visited; e.g. `abs_smooth(cosd(φ), 0.01)` and the
-  strip area in the lifting-line residual.
+  where the kink can be visited, e.g. `abs_smooth(cosd(φ), 0.01)`.
+  On valid strips the sign of the projected width is locally fixed.
 - `sqrt` at 0 (e.g. `norm` of a zero vector, distance from a point to
   itself) has an infinite derivative, so the partials come out NaN. Guard
   before the call (`r2 < tiny ? zero : sqrt(r2)`), and make sure the guarded
@@ -139,3 +139,43 @@ gradients without any warning.
    the unregularized model, and max-L/D optimizations through SNOW/IPOPT).
    ReverseDiff and ImplicitAD are not covered by tests yet: add a check when
    you rely on them.
+
+## 8. Coupled lifting surfaces (2026-11-27)
+
+A state-dependent polar hook must set its parameters from the **current**
+iterate before evaluating the polar. In v2.1.0 a lagged update made the
+residual depend on evaluation order. Differentiating that function cannot
+give the intended aerodynamic Jacobian. Test R(a), R(b), R(a) with a polar
+that actually depends on the updated state.
+
+A signed vector component on a known unit axis is its scalar projection.
+In v2.1.0 the expression `(d/sqrt(d^2))*norm(component)` gave 0/0 at zero
+physical force or moment. Use the projection itself. For multiple surfaces,
+seed all children with the promoted number type, including the installation
+coordinates. Check a tail-height derivative against a central difference:
+it differentiates the cross-surface kernel and the converged tail load.
+
+A direct ReverseDiff gradient of the full-speed coupled tail lift reached
+the nonlinear solve, where SciML requested SciMLSensitivity.jl. The package
+environment used for the review did not include that optional dependency.
+ForwardDiff, complex step on a small attached case, and central differences
+were checked independently.
+
+**Strip geometry (2026-11-27).** A tail-height perturbation moves the tail
+rigidly and leaves all strip widths unchanged. Test span as well. For a
+rectangular wing with prescribed section lift, fixed chord and fixed inflow,
+dL/db = q c cℓ. Julia's `abs` in the load quadrature gave zero by complex
+step even though ForwardDiff and finite differences gave 110.25 N/m. Use
+`FLOWMath.abs_cs_safe` for the geometric projected width on a nondegenerate
+strip, including in force per unit span and pitching moment. A fixed
+dimensional smoothing width changes the real strip area on fine meshes.
+
+For the geometric-area branch's unregularized stability-derivative regression
+(4.2° incidence, 1° sideslip), the default optimization polyalgorithm returned
+a success code but had a maximum coefficient-derivative error of 6.23e-4/deg
+at complex step `eps()^2` in incidence. The Jacobian-free
+`solver=pnl.SimpleNonlinearSolve.SimpleDFSane()` matched ForwardDiff within
+8e-13/deg at steps 1e-7 and `eps()^2`, across all six coefficients and
+both input angles. Check convergence and a step sweep on each new case.
+The optimization polyalgorithm also agreed within 8e-11/deg on this case
+with a real zero initial guess and a 1e-6 degree step.

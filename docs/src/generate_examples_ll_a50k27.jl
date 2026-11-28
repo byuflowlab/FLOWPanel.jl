@@ -48,7 +48,7 @@ open(joinpath(output_path, output_name*".md"), "w") do fout
     println(fout, """
     ```@raw html
     <span style="font-size: 0.9em; color:gray;"><i>
-        Run time: ~2 minutes, evaluated 202 AOAs with 96% success rate. <br>
+        The nonlinear solver converged at 196 of 202 angles (97%) in this sweep. <br>
     </i></span>
     <br><br>
     ```

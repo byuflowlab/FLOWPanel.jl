@@ -42,6 +42,8 @@ struct LiftingLine{ R<:Number,
     nelements::Int                              # Number of stripwise elements
     elements::Vector{S}                         # Stripwise elements
     root_i::Int                                 # Index of root element
+    origin::VectorType                          # Installed root translation in world coordinates
+    orientation::MatrixType                     # Rotation from local to world axes
 
     deltasb::Float64                            # Blending distance, deltasb = 2*dy/b
     deltajoint::Float64                         # Joint distance, deltajoint = dx/c
@@ -91,6 +93,7 @@ struct LiftingLine{ R<:Number,
     Gammas::VectorType                          # Circulation of each horseshoe (lifting line)
     sigmas::VectorType                          # Source strength of each horseshoe (dragging line)
     Us::MatrixType                              # Velocity at each midpoint
+    external_induction::MatrixType               # Other surfaces and any source velocity used for force evaluation
     chords::VectorType                          # Dimensional chord of each stripwise element
 
     G::MatrixType                               # Geometry matrix in linear system of equations (matrix in left-hand side)
@@ -128,6 +131,7 @@ struct LiftingLine{ R<:Number,
                             glauertmodes=12,     # Number of Glauert modes kept with the exact kernel when regularizing
                             tipblend=(0.90, 0.97), # Smooth tip blend between these |2y/b| (`nothing` = core + Glauert modes only)
                             initial_Uinf=[1, 0, 0],
+                            origin=nothing, orientation=nothing,
                             kerneloffset=1e-8,
                             kernelcutoff=1e-9,   # <- Finite difference would get tripped by anything smaller than this
                             arraytype::Type=Array,
@@ -162,7 +166,7 @@ struct LiftingLine{ R<:Number,
         _morph_grid_wing!(grid, b, ypositions, chords, 
                                             twists, sweeps, dihedrals, 
                                             spanaxiss, symmetric, linearindices; 
-                                            center=true, root_i)
+                                            center=true, root_i, origin, orientation)
 
         # ------------------ GENERATE STRIPWISE ELEMENTS -----------------------
         ypositions_elements = (ypositions[2:end] + ypositions[1:end-1]) / 2
@@ -215,6 +219,10 @@ struct LiftingLine{ R<:Number,
 
         ground_position = VectorType(undef, 3)
         ground_normal = VectorType(undef, 3)
+        surface_origin = VectorType(undef, 3)
+        surface_orientation = MatrixType(undef, 3, 3)
+        surface_origin .= isnothing(origin) ? 0 : origin
+        surface_orientation .= isnothing(orientation) ? Im : orientation
 
         ground_position .= -Inf
         ground_normal .= 0
@@ -303,7 +311,7 @@ struct LiftingLine{ R<:Number,
             typeof(linearindices)}(
                                 grid, linearindices, String[],
                                 ypositions, 
-                                nelements, elements, root_i,
+                                nelements, elements, root_i, surface_origin, surface_orientation,
                                 deltasb, deltajoint, sigmafactor, sigmaexponent,
                                 Ref{R}(corewidth), Float64(corewidthfactor), glauertmodes,
                                 isnothing(tipblend) ? nothing : (Float64(tipblend[1]), Float64(tipblend[2])),
@@ -314,7 +322,7 @@ struct LiftingLine{ R<:Number,
                                 tangents, spans, normals,
                                 swepttangents, lines, sweptnormals,
                                 auxtangents,
-                                aoas, claeros, Gammas, sigmas, Us, chords,
+                                aoas, claeros, Gammas, sigmas, Us, zero(Us), chords,
                                 G, RHS, 
                                 residuals, Geff, Geffnowake,
                                 Geffcore, Geffcorenowake, Freg,
@@ -396,10 +404,11 @@ function set_ground!(self::LiftingLine, h::Number; normal=self.ground_normal,
 end
 
 """
-Morph the lifting-line wing geometry into a new geometry
+Morph the lifting-line wing geometry. Its installed origin and rotation are
+preserved unless supplied. Pass `nothing` to reset the corresponding placement.
 """
 function remorph!(self::LiftingLine, args...; 
-                    center=true,
+                    center=true, origin=self.origin, orientation=self.orientation,
                     aerodynamic_centers=1/4,
                     controlpoint_positions=3/4, 
                     Uinf=[1, 0, 0],
@@ -415,7 +424,9 @@ function remorph!(self::LiftingLine, args...;
     # Morph existing wing geometry into the new geometry
     _morph_grid_wing!(self.grid, b, ypositions, chords, twists, sweeps, dihedrals, 
                             spanaxiss, symmetric, self.linearindices; 
-                            center, root_i=self.root_i)
+                            center, root_i=self.root_i, origin, orientation)
+    self.origin .= isnothing(origin) ? 0 : origin
+    self.orientation .= isnothing(orientation) ? Im : orientation
 
     # Update horseshoe geometries
     self.aerocenters .= aerodynamic_centers
@@ -447,6 +458,7 @@ function remorph!(self::LiftingLine, args...;
     calc_Dinfs!(self, Uinf)
 
     # Reset solution
+    fill!(self.external_induction, 0)
     if reset_solution
         self.aoas .= 0
         self.claeros .= 0
@@ -552,7 +564,7 @@ function calc_effective_horseshoes!(effective_horseshoes::AbstractArray{<:Number
         midTE3 = horseshoes[3, 1, ei] + strippositions[ei]*(horseshoes[3, 4, ei] - horseshoes[3, 1, ei])
 
         # Estimate semi-span length to dimensionalize ypos
-        semispan = magdl*abs( dl1*spans[1, ei] + dl2*spans[2, ei] + dl3*spans[3, ei] ) / (ypositions[ei+1] - ypositions[ei])
+        semispan = magdl*math.abs_cs_safe(dl1*spans[1, ei] + dl2*spans[2, ei] + dl3*spans[3, ei]) / (ypositions[ei+1] - ypositions[ei])
 
         sweep = calc_sweep(horseshoes, tangents, spans, ei)     # Sweep of this (original) horseshoe. NOTE: should this use ei or ni?
         sigma = (2 / (deltasb*cosd(sweep)) )^2   # Blending parameter
@@ -784,7 +796,7 @@ function align_joints_with_Uinfs!(horseshoes::AbstractArray{R, 3},
             lines3 = dl3/magdl
 
             # Project the velocity onto the filament direction
-            UsΛ = Uinfs[1, ei+1]*lines1
+            UsΛ = Uinfs[1, ei+1]*lines1 + Uinfs[2, ei+1]*lines2 + Uinfs[3, ei+1]*lines3
 
             # Substract filament-component from the velocity
             UinfΛ1 = Uinfs[1, ei+1] - UsΛ*lines1
@@ -1150,12 +1162,26 @@ function calc_normals!(normals::AbstractMatrix,
         normals[1, ei] = dX2*dY3 - dX3*dY2
         normals[2, ei] = dX3*dY1 - dX1*dY3
         normals[3, ei] = dX1*dY2 - dX2*dY1
-        normals[:, ei] /= sqrt(normals[1, ei]^2 + normals[2, ei]^2 + normals[3, ei]^2)
+        width2 = normals[1, ei]^2 + normals[2, ei]^2 + normals[3, ei]^2
+        # A unit chord tangent crossed with the bound segment has magnitude
+        # equal to its projected strip width. Check before normalizing.
+        isfinite(width2) && real(width2) > 0 ||
+            throw(DomainError(width2, "strip $ei must have a finite, nonzero projected width"))
+        normals[:, ei] /= sqrt(width2)
 
     end
 
 end
 
+
+# Geometric width perpendicular to the section chord, with the complex-step
+# perturbation retained for either orientation of a nondegenerate strip.
+@inline function _strip_width(ll::LiftingLine, ei)
+    dx = ll.horseshoes[1, 3, ei] - ll.horseshoes[1, 2, ei]
+    dy = ll.horseshoes[2, 3, ei] - ll.horseshoes[2, 2, ei]
+    dz = ll.horseshoes[3, 3, ei] - ll.horseshoes[3, 2, ei]
+    return math.abs_cs_safe(dx*ll.spans[1, ei] + dy*ll.spans[2, ei] + dz*ll.spans[3, ei])
+end
 
 function calc_spans!(self::LiftingLine) 
     return calc_spans!(self.spans, self.normals, self.tangents, self.nelements)
@@ -1375,7 +1401,7 @@ function calc_Geff!(self::LiftingLine; add_surface=true, add_wake=true, optargs.
 end
 
 function calc_Geff!(Geff::AbstractArray{<:Number, 3}, 
-                    effective_horseshoes::AbstractArray{<:Number, 4}, 
+                    effective_horseshoes::AbstractArray{<:Number},
                     Dinfs::AbstractArray{<:Number, 3},
                     midpoints::AbstractMatrix,
                     tangents::AbstractMatrix, 
@@ -1406,7 +1432,7 @@ function calc_Geff!(Geff::AbstractArray{<:Number, 3},
 end
 
 function calc_Geff!(Geff::AbstractMatrix, 
-                    effective_horseshoes::AbstractArray{<:Number, 4}, 
+                    effective_horseshoes::AbstractArray{<:Number},
                     Dinfs::AbstractArray{<:Number, 3},
                     midpoints::AbstractMatrix,
                     dot_with::AbstractMatrix, 
@@ -1428,13 +1454,13 @@ function calc_Geff!(Geff::AbstractMatrix,
     end
 
     # Build geometric matrix from panel contributions
-    Threads.@threads for mi in 1:nelements                         # Iterate over midpoints (iterations distributed among all CPU threads)
+    Threads.@threads for mi in axes(midpoints, 2)                         # Iterate over midpoints (iterations distributed among all CPU threads)
 
         # Fetch this midpoints
         targets = view(midpoints, :, mi:mi)
 
         # Fetch effective horseshoes seen by this middle point
-        horseshoes = view(effective_horseshoes, :, :, :, mi)
+        horseshoes = _horseshoes_at(effective_horseshoes, mi)
 
         for ei in 1:nelements               # Iterate over the effective horseshoes seen by this middle point
 
@@ -1789,7 +1815,7 @@ end
 
 function _morph_grid_wing!(grid, b, ypositions, chords, twists, sweeps, dihedrals, 
                             spanaxiss, symmetric, linearindices; 
-                            center=true, root_i=1)
+                            center=true, root_i=1, origin=nothing, orientation=nothing)
 
     @assert grid._ndivsnodes[1] == length(ypositions) ""*
         "Invalid grid! Received grid of $(grid._ndivsnodes[1]) spanwise nodes,"*
@@ -1857,6 +1883,17 @@ function _morph_grid_wing!(grid, b, ypositions, chords, twists, sweeps, dihedral
         grid.nodes[1, :] .-= xroot
         grid.nodes[2, :] .-= yroot
         grid.nodes[3, :] .-= zroot
+    end
+
+    # Place the surface before constructing its frames, horseshoes and wake.
+    if !isnothing(orientation)
+        size(orientation) == (3, 3) && isapprox(transpose(orientation)*orientation, Im; atol=1e-10) &&
+            isapprox(LA.det(orientation), 1; atol=1e-10) || throw(ArgumentError("orientation must be a proper rotation"))
+        grid.nodes .= orientation * grid.nodes
+    end
+    if !isnothing(origin)
+        length(origin) == 3 || throw(DimensionMismatch("origin must have three components"))
+        grid.nodes .+= origin
     end
 
 end

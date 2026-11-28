@@ -79,6 +79,7 @@ makedocs(
                                                                     "examples/ll-stabilityderivatives.md"
                                                                 ],
                                                                 "A50K27 Wing" => "examples/ll-a50k27.md",
+                                                                "Coupled Wing and Tail" => "examples/ll-wingtail.md",
                                                                 "Spanwise Regularization" => "examples/ll-regularization.md"
                                                             ],
                                        ],

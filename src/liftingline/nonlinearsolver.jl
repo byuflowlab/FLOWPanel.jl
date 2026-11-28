@@ -48,9 +48,10 @@ Levenberg-Marquardt, with Jacobians by ForwardDiff.
 * Without spanwise regularization (`corewidth = 0`), the root that it returns
     past stall depends on the initial guess, since the model itself admits
     many roots.
-* Complex step: for complex inputs NonlinearSolve falls back to approximate
-    Jacobians and the imaginary part may not converge; only reliable on short
-    solves (e.g., unregularized lifting line).
+* Complex step: a successful real root can carry an inaccurate imaginary
+    perturbation, even without regularization. Verify the step and initial
+    guess against ForwardDiff. The Jacobian-free `SimpleDFSane()` also
+    supports complex-step checks on the attached-flow regression case.
 """
 const optimization_solver = NonlinearSolve.FastShortcutNonlinearPolyalg(; 
                                 autodiff = ADTypes.AutoForwardDiff(), 
@@ -101,7 +102,7 @@ end
 
 function solve(self::LiftingLine, 
                         Uinfs::AbstractMatrix{<:Number};
-                        aoas_initial_guess=0.0,
+                        closure=:angle, aoas_initial_guess=0.0,
                         align_joints_with_Uinfs=false,
                         addfields=true, raise_warn=false,
                         solver=SimpleNonlinearSolve.SimpleDFSane(),
@@ -112,6 +113,13 @@ function solve(self::LiftingLine,
                         update_states=tuple,
                         optargs...
                         )
+
+    if closure != :angle
+        return solve(MultiLiftingLine((self,)), Uinfs; closure, aoas_initial_guess,
+                     align_joints_with_Uinfs, addfields, raise_warn, solver, solver_optargs,
+                     solver_cache, debug, Dinfs, update_states, optargs...)
+    end
+    fill!(self.external_induction, 0)
 
     # Align joint nodes with freestream
     if align_joints_with_Uinfs
@@ -154,17 +162,16 @@ function solve(self::LiftingLine,
     # Set solved AOA
     self.aoas .= result.u
 
-    # Update element states from the AOA solution
-    update_states(self.elements_settings, self, self.aoas, Uinfs)
-
-    # Calculate Gamma from AOA
-    # NOTE: We should use U instead of Uinf, but there isn't a clear way of 
-    #       calculating U without iterating on Gamma until convergence.
-    #       Just using Uinf might be good enough of an approximation?
-    # UPDATE: Not needed since we already backtrack Uind from Uinf and the 
-    #       effective AOA?
-    # calc_Gammas!(self.Gammas, self, self.aoas, self.Us, self.elements_settings)
-    calc_Gammas!(self.Gammas, self, self.aoas, Uinfs, self.elements_settings)
+    # Publish strip fields at the returned state, including after a previous
+    # coupled solve. A solver's last residual call may have been at a trial.
+    if iszero(self.sigmafactor)
+        update_states(self.elements_settings, self, self.aoas, Uinfs)
+        calc_Gammas!(self.Gammas, self, self.aoas, Uinfs, self.elements_settings; claeros=self.claeros)
+        fill!(self.sigmas, 0)
+    else
+        calc_residuals!(self.residuals, self, Uinfs, self.aoas, self.Gammas,
+                       self.sigmas, self.Us, self.elements_settings, update_states; claeros=self.claeros)
+    end
 
     # Calculate velocity at lifting-line midpoints
     self.Us .= Uinfs
@@ -192,15 +199,17 @@ function calc_residuals!(residuals::AbstractVector,
                             Gammas::AbstractVector, sigmas::AbstractVector, 
                             Us::AbstractMatrix,
                             elements_settings::AbstractMatrix,
-                            update_states
+                            update_states; claeros=nothing
                             )
 
     # NOTE: remember to update initial guess aoas and initial state Us before 
     # calling this function
 
+    update_states(elements_settings, ll, aoas, Uinfs)
+
     # --------- Steps 1 and 2: input aoa -> lookup cl, convert cl to Gamma -----
     # calc_Gammas!(Gammas, ll, aoas, Us, elements_settings)
-    calc_Gammas!(Gammas, ll, aoas, Uinfs, elements_settings) # <--- We can use Uinf instead of U to reduce nonlinearity
+    calc_Gammas!(Gammas, ll, aoas, Uinfs, elements_settings; claeros)
 
     # --------- Step 3: compute inflow velocity U at lifting line --------------
     
@@ -240,7 +249,6 @@ function calc_residuals!(residuals::AbstractVector,
         dl1 = ll.horseshoes[1, 3, ei] - ll.horseshoes[1, 2, ei]
         dl2 = ll.horseshoes[2, 3, ei] - ll.horseshoes[2, 2, ei]
         dl3 = ll.horseshoes[3, 3, ei] - ll.horseshoes[3, 2, ei]
-        magdl = sqrt(dl1^2 + dl2^2 + dl3^2)
 
         # Velocity counter-projected on the filament direction
         Uxdl1 = UinfΛ2*dl3 - UinfΛ3*dl2
@@ -252,7 +260,7 @@ function calc_residuals!(residuals::AbstractVector,
         magUxdl /= math.abs_smooth(cosd(phi), 0.01)
 
         # Area of this section
-        area = ll.chords[ei] * math.abs_smooth( dl1*ll.spans[1, ei] + dl2*ll.spans[2, ei] + dl3*ll.spans[3, ei], 0.01)
+        area = ll.chords[ei] * _strip_width(ll, ei)
 
         # Calculate Lambda just like Gamma (using Eq. 41 in Goates 2022 JoA paper)
         Lambda = cd * 0.5*magUΛ^2*area / magUxdl    # Source filament strength
@@ -321,8 +329,6 @@ function calc_residuals!(residuals::AbstractVector,
 
     end
 
-    # --------- Step 6: update tightly-coupled states --------------
-    update_states(elements_settings, ll, aoas, Uinfs)
 
 end
 
@@ -390,7 +396,7 @@ velocities.
 """
 function calc_Gammas!(Gammas::AbstractVector, ll::LiftingLine, 
                         aoas::AbstractVector, Uinfs::AbstractMatrix,
-                        elements_settings::AbstractMatrix)
+                            elements_settings::AbstractMatrix; claeros=nothing)
 
     for ei in 1:ll.nelements
 
@@ -398,6 +404,7 @@ function calc_Gammas!(Gammas::AbstractVector, ll::LiftingLine,
 
         # Calculate swept sectional cl (C_𝐿Λ in Goates 2022, Eq. (28))
         clΛ = calc_sweptcl(ll.elements[ei], sweep, aoas[ei], view(elements_settings, ei, :)...; claero=true)
+        isnothing(claeros) || (claeros[ei] = clΛ)
 
         # Project the velocity onto the filament direction
         UsΛ = Uinfs[1, ei]*ll.lines[1, ei] + Uinfs[2, ei]*ll.lines[2, ei] + Uinfs[3, ei]*ll.lines[3, ei]
@@ -429,7 +436,6 @@ function calc_Gammas!(Gammas::AbstractVector, ll::LiftingLine,
         dl1 = ll.horseshoes[1, 3, ei] - ll.horseshoes[1, 2, ei]
         dl2 = ll.horseshoes[2, 3, ei] - ll.horseshoes[2, 2, ei]
         dl3 = ll.horseshoes[3, 3, ei] - ll.horseshoes[3, 2, ei]
-        magdl = sqrt(dl1^2 + dl2^2 + dl3^2)
 
         # Velocity counter-projected on the filament direction
         # Uxdl1 = Uinfs[2, ei]*dl3 - Uinfs[3, ei]*dl2
@@ -444,7 +450,7 @@ function calc_Gammas!(Gammas::AbstractVector, ll::LiftingLine,
         magUxdl /= cosd(phi)
 
         # Area of this section
-        area = ll.chords[ei] * math.abs_smooth( dl1*ll.spans[1, ei] + dl2*ll.spans[2, ei] + dl3*ll.spans[3, ei], 0.01 )
+        area = ll.chords[ei] * _strip_width(ll, ei)
 
         # Calculate Gamma using Eq. 41 in Goates 2022 JoA paper
         Gammas[ei] = clΛ * 0.5*magUΛ^2*area / magUxdl

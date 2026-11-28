@@ -9,7 +9,7 @@
   * License     : MIT License
 =###############################################################################
 
-function run_polarsweep(liftingline::LiftingLine, 
+function run_polarsweep(liftingline::Union{LiftingLine,MultiLiftingLine},
                         magUinf::Number,                    # (m/s) freestream velocity
                         rho::Number,                        # (kg/m^3) air density
                         X0::AbstractVector,                 # (m) center about which to calculate moments
@@ -24,6 +24,7 @@ function run_polarsweep(liftingline::LiftingLine,
                     # ------- SOLVER SETTINGS ----------------------------------
                     solver = SimpleNonlinearSolve.SimpleDFSane(),                       # Indifferent to initial guess, but somewhat not robust
                     # solver = SimpleNonlinearSolve.SimpleTrustRegion()                 # Trust region needs a good initial guess, but it converges very reliably
+                    closure = :angle,
                     solver_optargs  = (; abstol = 1e-9, maxiters = 200),
                     align_joints_with_Uinfs = false,                                    # Whether to align joint bound vortices with the freestream
                     reattempt_align_method = false,                                     # Re-attempt joint alingment if first option fails (`true` for more robust polars, but might take longer)
@@ -70,7 +71,7 @@ function run_polarsweep(liftingline::LiftingLine,
         # Create sweep path
         mkdir(sweep_path)
         mkdir(plots_path)
-        mkdir(plots_path)
+        mkdir(extraplots_path)
         mkdir(polars_path)
 
         # Initialize master database file
@@ -120,7 +121,7 @@ function run_polarsweep(liftingline::LiftingLine,
             for (tryi, attempt) in enumerate([align_joints_with_Uinfs, !align_joints_with_Uinfs][1:2^reattempt_align_method])
         
                 if !attempt
-                    jointerize!(ll; deltajoint=ll.deltajoint)
+                    jointerize!(ll)
                 end
         
                 if tryi==2
@@ -131,7 +132,7 @@ function run_polarsweep(liftingline::LiftingLine,
                 
                 result, solver_cache = solve(liftingline, Uinfs; debug=!true, 
                                                     aoas_initial_guess, align_joints_with_Uinfs=attempt, 
-                                                    solver, solver_optargs, solver_cache)
+                                                    solver, solver_optargs, solver_cache, closure)
         
                 # Check solver success
                 success = SimpleNonlinearSolve.SciMLBase.successful_retcode(result)
@@ -166,7 +167,10 @@ function run_polarsweep(liftingline::LiftingLine,
             (; q, Aref, bref, cref) = calcs
 
             if !isnothing(output_distributions)
-                (; spanposition, cd, cy, cl) = distributions[end]
+                spanposition = vcat((d.spanposition for d in distributions)...)
+                cd = vcat((d.cd for d in distributions)...)
+                cy = vcat((d.cy for d in distributions)...)
+                cl = vcat((d.cl for d in distributions)...)
 
                 if isnothing(ypos)
                     ypos = spanposition
@@ -200,7 +204,7 @@ function run_polarsweep(liftingline::LiftingLine,
             end
         
             if success
-                last_successfull_aoas = deepcopy(ll.aoas)
+                last_successfull_aoas = _sweep_angles(ll)
                 last_successfull = 0
             else
                 last_successfull += 1
@@ -240,11 +244,15 @@ function run_polarsweep(liftingline::LiftingLine,
     if !isnothing(output_distributions)
 
         if isnothing(ypos)
-            ypos = (ll.ypositions[2:end] .+ ll.ypositions[1:end-1]) / 2
+            ypos = _sweep_positions(ll)
         end
 
         spanwise_distributions = (; AOA=AOAs, spanposition=ypos, cd=cds, cy=cys, cl=cls)
 
+        if ll isa MultiLiftingLine
+            spanwise_distributions = merge(spanwise_distributions,
+                (; surface_ranges=Dict(zip(ll.names,ll.ranges))))
+        end
         push!(output_distributions, spanwise_distributions)
     end
 
@@ -388,3 +396,7 @@ function run_polarsweep(liftingline::LiftingLine,
     return (; AOA=AOAs, CD=CDs, CY=CYs, CL=CLs, Cl=Cls, Cm=Cms, Cn=Cns)
 
 end
+_sweep_angles(s::LiftingLine) = copy(s.aoas)
+_sweep_angles(sys::MultiLiftingLine) = vcat((_sweep_angles(s) for s in sys.surfaces)...)
+_sweep_positions(s::LiftingLine) = (s.ypositions[2:end] .+ s.ypositions[1:end-1]) / 2
+_sweep_positions(sys::MultiLiftingLine) = vcat((_sweep_positions(s) for s in sys.surfaces)...)

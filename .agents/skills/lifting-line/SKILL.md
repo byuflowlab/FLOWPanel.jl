@@ -55,8 +55,8 @@ Residual: Γ(α) (+ dragging-line velocity) → V_i = V∞,i + Δu_i + Σ_j Γ_j
 (MachUpX, AeroSandbox): every sectional quantity depends only on its own
 state; the state is dimensionless and uniformly scaled across the span; the
 ‖V‖² nonlinearity in the unknowns disappears; and drag-driven physics adds no
-unknowns. Chreim et al. 2023 found the Γ formulation converges poorly on
-non-straight quarter-chord lines, the α formulation adequately.
+unknowns. Chreim et al. 2023 also changed control-point and force placement
+between formulations. Their results do not isolate the choice of unknown.
 
 **Forces.** After convergence Γ follows from α. Lift ½ρ‖V_Λ‖² c_ℓΛ dA normal to
 V_Λ and ŝ, drag ½ρ‖V_Λ‖² c_d dA along V_Λ (induced drag comes from the tilt of
@@ -154,7 +154,11 @@ folded into `Geff`: no unknowns, no cost per residual.
   state–regularization feedback). Lesson: any blend that depends on the
   solution creates new roots; keep the operator state-independent.
 
-## 5. Dragging line (`sigmafactor`, `sigmaexponent`; off by default)
+## 5. Dragging line (`sigmafactor`, `sigmaexponent`)
+
+`run_liftingline` disables this term. The low-level `LiftingLine` constructor
+uses `sigmafactor=1.0, sigmaexponent=1.0`. Set `sigmafactor=0.0` explicitly
+when constructing a wing for a comparison without the dragging line.
 
 **Idea.** A line of sources driven by sectional drag, by analogy with BEM,
 where both the normal and the tangential loads drive induction. Lift alone
@@ -276,6 +280,13 @@ unregularized ground-effect solutions agree (C_L within 1e-4).
 
 ## 6. `run_liftingline`, the cache and `remorph!` (easy to break)
 
+For routine single-surface loads, call `run_liftingline` and read the returned
+forces, moments and coefficients. Set `use_Uind_for_force` on that call.
+The maintainer treats repeated low-level force recovery as an advanced use.
+In v2.1.0, mixing physical and effective recovery on a solved wing could
+reuse the last velocity stored in `ll.Us` (§11). Use the returned loads or
+explicitly restore the intended velocity when working directly on that release.
+
 `run_liftingline(; ..., cache=Dict())` is the optimization entry point. It
 keeps one `LiftingLine` **per number type** in `cache["ll"][NumType]`
 (Float64, each Dual tag, Complex), built on the first call with that type and
@@ -311,7 +322,8 @@ geometries in sequence through one cache, so a stale quantity shows up.
 ## 7. Nonlinear solvers
 
 Presets in `nonlinearsolver.jl`, both with ForwardDiff Jacobians. Neither is
-best everywhere; their docstrings hold the current evidence.
+best everywhere. The timings and root statistics below were measured with
+v2.1.0, before the geometric strip-area change in §11.
 
 | | `optimization_solver` | `analysis_solver` |
 |---|---|---|
@@ -383,17 +395,21 @@ defaults to `SimpleDFSane`: pass the solver explicitly.
 
 ## 8. Derivatives
 
-- Everything is generic over the number type: ForwardDiff through the solver,
-  ReverseDiff, and ImplicitAD (adjoint; any solver, no dual tracing of
-  iterations). See the `automatic-differentiation` skill.
+- ForwardDiff through the optimization solver is exercised in the package.
+  The abstract describes an implicit adjoint. At v2.1.0 the lifting-line solve
+  calls NonlinearSolve directly. An explicit FLOWPanel lifting-line ImplicitAD
+  wrapper is a TODO in `liftingline.jl`. The panel linear-solver wrapper is a
+  different path. Verify reverse-mode or adjoint claims separately.
 - `stability_derivatives=true` seeds α and β as one Dual with two partials and
   returns C_Lα, C_mα, C_lβ, C_nβ, ... from a single solve.
-- Tests (`test/runtests_liftingline_optimization.jl`): reference = central
-  finite differences of the default (regularized) model; complex step is
-  checked on the **unregularized** model only. With complex numbers,
-  NonlinearSolve falls back to approximate Jacobians, and on the longer
-  regularized solve path the imaginary part does not converge. That is a
-  solver limitation, not a regularization bug.
+- The stability-derivative regression compares ForwardDiff with central
+  differences on the default regularized wing. On the unregularized wing,
+  complex step with `SimpleDFSane()` reproduced all twelve derivatives to
+  8e-13/deg at steps 1e-7 and `eps()^2`. The optimization solver gave
+  agreement within 8e-11/deg with a real zero initial guess and a 1e-6 degree
+  step. With its default initial guess and `eps()^2` the incidence-derivative
+  error reached 6.23e-4/deg despite a success code. Check derivatives across
+  step sizes and against ForwardDiff when changing the solver or geometry.
 - Derivatives of the *solution* exist only on one smooth branch: at stall
   folds or when the solver jumps between roots, gradients are meaningless.
   An optimizer probing post-stall designs needs the regularization.
@@ -423,3 +439,99 @@ defaults to `SimpleDFSane`: pass the solver explicitly.
 4. Cost: setup per AOA, residual and Jacobian time, allocations.
 5. Update examples, tutorials (via generators), tests and the docs page if a
    default changes.
+
+## 11. Separated lifting surfaces and closure review (2026-11-27)
+
+Goates & Hunsaker 2023, Sec. IV.A, explicitly distinguishes continuous lifting
+lines. Targets on the same line see their own straightened source geometry.
+Targets on another line see the original source. Contiguous halves and a
+wing/winglet modeled as a continuous line must share that self construction.
+Build each wake and each Glauert projection locally. For a rectangular cross
+block with source j the operator is Gε + (G0 − Gε)Fⱼ. The receiver supplies
+only the evaluation points and projection frame. FLOWPanel uses its physical
+`Uind!` geometry for these blocks, including the wake from the physical
+trailing-edge nodes. Joint adjustment currently acts on the effective copies.
+
+On `ll-multisurface`, use `MultiLiftingLine([wing,tail],["wing","tail"])`,
+`solve`, `calc_forcesmoments`, `calc_forcemoment_coefficients`, `Uind!`,
+`run_polarsweep`, and `save`. Children carry installed world-frame geometry.
+Their placement persists on `remorph!` and can be updated there. Access children with `get_body` and
+use a common reference center and area for integrated loads. The conventional
+span-based roll/yaw coefficients are the returned chord-based values times
+cref/bref. Use dimensional loads when comparing different conventions.
+
+The default angle-only closure estimates speed from Eq. (7) in the abstract.
+Mutual induction can have a component parallel to the projected freestream.
+The opt-in `closure=:full_speed` simultaneously solves for each section's
+angle and speed ratio, then evaluates the vortex lifting law at the total
+projected speed using the geometric strip area. Both closures use a rigid
+wake. Neither models a viscous velocity deficit. A downstream separation
+test along the wake centerline does not approach isolated tail inflow when
+the wake is semi-infinite. Use lateral/vertical separation for that test.
+
+Findings reproduced at v2.1.0:
+
+- With the polar fixed, similarity requires equal coefficients when all
+  lengths scale together. At 4.2°, AR 5 and 80 uniform strips, C_L was
+  0.31269070 for spans 5, 2.5 and 1 m, 0.30342400 at 0.5 m and 0.25978350
+  at 0.25 m. In v2.1.0 the angle closure smoothed projected width in the
+  circulation law while forces used geometric width. Below δ = 0.01 m
+  the released width in the residual was
+  δ/2 + w²/(2δ), tending to 5 mm as the geometric width w tends to zero.
+  In an isolated v2.1.0 area-only trial the 0.25 m and 2.5 m wings both
+  gave C_L = 0.312690697 at 4.2° and 0.860822673 at 22° on the 80-strip
+  uniform grid. Both closures now use the same geometric area, c |Δℓ·ŝ|,
+  in circulation, source strength and force recovery. The optional dragging
+  line has a separate smoothed chord denominator in angle mode. Study scripts
+  and results are in `single-defects/strip-area.md` under the review directory below.
+- Re-evaluating Weber forces with false → true → false gave C_D
+  0.00665187 → 0.00551686 → 0.00551686 because the postprocessor overwrote
+  solved velocities. On the development branch both force modes use a scratch
+  velocity. Zero force projections formerly gave NaN through 0/0. Signed
+  projection directly on each axis is differentiable at zero.
+- At v2.1.0 the optional polar-state hook updated after the residual consumed
+  the settings. A section with cℓ = 0.075α + 0.01u and u = α changed R(4°)
+  by 1.62690° depending on whether the preceding evaluation was at 4° or 6°.
+  This concerns the custom `elements_settings` callback. The development
+  branch updates the settings at the current state before the polar lookup.
+- **Question for the next sideslip study (2026-11-27).** Should the *short*
+  wake joints follow the local crossflow in this configuration? Compare
+  `align_joints_with_Uinfs=false` and `true` at zero and opposite sideslip
+  angles, holding the far-wake prescription fixed. Inspect both joints and
+  compare lateral loads and derivatives. In v2.1.0 the enabled path used
+  only U_x ℓ_x when projecting U perpendicular to the unit bound direction ℓ.
+  For ℓ = (1,1,0)/√2 and U = (30,5,3) m/s, U − (U·ℓ)ℓ is
+  (12.5,−12.5,3) m/s. The released joint missed this direction by 11.15°.
+  The development branch uses the full dot product. This geometry check
+  leaves the physically preferable joint alignment in sideslip open.
+- With rectangular RAE 101 surfaces (spans 2.5/1.2 m, chords 0.5/0.2 m,
+  quarter-chords 1.5 m apart), 30 m/s, 4.2° and 8°, two tail heights and two
+  meshes, the two closures differed by at most 0.00087 in tail C_L. Maximum
+  difference from MachUpX in tail C_L was 0.00096 (angle) and 0.000084
+  (full speed). Both codes use strip theory and a rigid wake. These numbers
+  are a code comparison; experimental validation is separate.
+- In NACA TR 651, Fig. 19(a), the measured off-wake downwash is 2.4°, 2.7°
+  and 3.0° at x/(b/2) = 1.5 and approximate z/(b/2) = +0.43, +0.32 and +0.21.
+  At the matched wing C_L = 0.64, the 80-strip full-speed model gave 2.156°,
+  2.396° and 2.631°. The pitch probe accuracy is about ±0.25°. This used a
+  surrogate 2π-per-radian section slope and a rigid wake. The experiment
+  measured the field behind the isolated rectangular wing.
+
+The attached-flow rectangular wing–tail tutorial compares installed-minus-isolated
+component lift at 4.2°. FLOWPanel gave +0.001563/−0.120634 (wing/tail),
+MachUpX +0.001563/−0.120659, and VSPAERO +0.001954/−0.114419 using its
+refined reference grid. NACA TR 256 supplied 24 installed biplane component
+coefficients at gap/chord 1.2. The full-speed RMS error was 0.0561 after fitting
+the section lift law to isolated-wing data. At gap/chord 1.0 in NACA TN 269,
+the upper wing at 4° lost 0.00875 C_L per degree of lower-wing incidence
+in the measurements and 0.00367 in FLOWPanel. A long-stagger aft-tail
+component-balance comparison remains open.
+
+Physical validation candidate: Shah (Auburn 2023) Figs. 6.6–6.7 at Re=100,000,
+positive gap, low incidence, separate balances. The reported AR is based on
+the wall-mounted **semispan**. Stagger is front TE to rear LE at zero
+incidence; both models pivot at mid-chord. Compare cross derivatives of the
+two lifts with respect to the two incidences. For Jibe2 match original and
+flow5 geometries separately (tip chord modified); the flat wake intersects
+the elevator around 0–2° in the reported T6 runs. Review scripts and data:
+`~/Dropbox/WhisperAero/Projects/alvarez2027-liftingline/studies/20261127-multisurface-review/`.
