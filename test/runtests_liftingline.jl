@@ -155,17 +155,102 @@ v_lvl = 0
         end
 
 
+        # Unregularized lifting line (exact kernel) for the checks below
+        ll0 = pnl.LiftingLine(
+                                        airfoil_distribution; 
+                                        b, chord_distribution, twist_distribution,
+                                        sweep_distribution, dihedral_distribution,
+                                        spanaxis_distribution,
+                                        discretization,
+                                        symmetric,
+                                        deltasb, deltajoint,
+                                        corewidth = 0,
+                                        plot_discretization = false,
+                                        element_optargs = (; 
+                                            path = airfoil_path, 
+                                            plot_polars = false,
+                                            verbose = false
+                                            )
+                                        )
+
         # Test precomputation of velocity geometric matrix
-        ll.Gammas .= 1.0
+        ll0.Gammas .= 1.0
 
-        Us_lazy = repeat(Uinf, 1, ll.nelements)
-        pnl.selfUind!(ll, Us_lazy; precomputed=false)
+        Us_lazy = repeat(Uinf, 1, ll0.nelements)
+        pnl.selfUind!(ll0, Us_lazy; precomputed=false)
 
-        Us_precomputed = repeat(Uinf, 1, ll.nelements)
-        pnl.selfUind!(ll, Us_precomputed; precomputed=true)
+        Us_precomputed = repeat(Uinf, 1, ll0.nelements)
+        pnl.selfUind!(ll0, Us_precomputed; precomputed=true)
 
         @testset "G matrix precomp" begin
             @test maximum(abs.(Us_lazy - Us_precomputed)) <= eps(5e2)
+
+            # Regularized lifting line: `Uind!` (lazy evaluation over the
+            # effective horseshoes) must apply the same regularized operator
+            # as the precomputed `Geff`. A spanwise-jagged circulation
+            # exercises the cored (grid-scale) part.
+            Gammas_test = [1 + 0.5*(-1)^ei + 0.1*ei for ei in 1:ll.nelements]
+            Us_lazy_reg = repeat(Uinf, 1, ll.nelements)
+            pnl.selfUind!(ll, Gammas_test, Us_lazy_reg; precomputed=false)
+            Us_precomputed_reg = repeat(Uinf, 1, ll.nelements)
+            pnl.selfUind!(ll, Gammas_test, Us_precomputed_reg; precomputed=true)
+            @test maximum(abs.(Us_lazy_reg - Us_precomputed_reg)) <= 1e-10*maximum(abs.(Us_precomputed_reg))
+
+            # ... and differs from the exact kernel for such a circulation
+            Us_lazy_exact = repeat(Uinf, 1, ll.nelements)
+            pnl.selfUind!(ll, Gammas_test, Us_lazy_exact; precomputed=false, regularize=false)
+            @test maximum(abs.(Us_lazy_exact - Us_lazy_reg)) > 1e-3*maximum(abs.(Us_precomputed_reg))
+        end
+
+        # Test spanwise regularization
+        @testset "Spanwise regularization" begin
+
+            # Regularized kernel with zero core size reproduces the exact kernel
+            Gcore0 = zeros(size(ll0.Geff))
+            pnl.calc_Geff_core!(Gcore0, ll0.effective_horseshoes, ll0.Dinfs, ll0.midpoints,
+                                ll0.swepttangents, ll0.lines, ll0.sweptnormals, ll0.nelements, 0.0)
+            @test maximum(abs.(Gcore0 - ll0.Geff)) <= 1e-6*maximum(abs.(ll0.Geff))
+
+            # Default is the smooth tip blend
+            @test ll.corewidth[] > 0 && ll.glauertmodes == 12 && ll.tipblend == (0.90, 0.97)
+
+            # Glauert projection reproduces an elliptic loading and removes the
+            # grid-scale (spanwise-alternating) mode
+            F = similar(ll.Freg)
+            pnl.calc_Freg!(F, ll.horseshoes, ll.nelements, ll.glauertmodes, nothing)
+            ds = [norm(ll.horseshoes[:, 3, j] - ll.horseshoes[:, 2, j]) for j in 1:ll.nelements]
+            eta = 2*(cumsum(ds) - ds/2)/sum(ds) .- 1
+            Gamma_elliptic = sqrt.(1 .- eta.^2)
+            @test maximum(abs.(F*Gamma_elliptic - Gamma_elliptic)) <= 1e-10
+            sawtooth = [(-1.0)^j for j in 1:ll.nelements]
+            @test maximum(abs.(F*sawtooth)) <= 0.05
+
+            # The tip blend restores the exact treatment of the tip elements
+            @test abs(ll.Freg[1, 1] - 1) <= 1e-12 && abs(ll.Freg[end, end] - 1) <= 1e-12
+
+            # `corewidth = :auto` follows the geometry: morphing a cached wing
+            # into a new chord distribution (as `run_liftingline` does inside
+            # an optimization) must match a wing built at that geometry
+            morph_optargs = (; alpha=4.2, verbose=false, solver_verbose=false,
+                                solver=pnl.optimization_solver,
+                                solver_optargs=(; abstol=1e-12, maxiters=800))
+            chord2 = [0.0 0.25; 1.0 0.125]
+
+            cache_morph = Dict()
+            pnl.run_liftingline(; morph_optargs..., cache=cache_morph)
+            corewidth1 = cache_morph["ll"][Float64].corewidth[]
+            out_morph = pnl.run_liftingline(; morph_optargs..., chord_distribution=chord2, cache=cache_morph)
+
+            cache_fresh = Dict()
+            out_fresh = pnl.run_liftingline(; morph_optargs..., chord_distribution=chord2, cache=cache_fresh)
+
+            ll_morph = cache_morph["ll"][Float64]
+            ll_fresh = cache_fresh["ll"][Float64]
+
+            @test abs(ll_morph.corewidth[] - corewidth1) > 1e-3*corewidth1
+            @test abs(ll_morph.corewidth[] - ll_fresh.corewidth[]) <= 1e-12*ll_fresh.corewidth[]
+            @test maximum(abs.(ll_morph.Geff - ll_fresh.Geff)) <= 1e-12*maximum(abs.(ll_fresh.Geff))
+            @test abs(out_morph.CL - out_fresh.CL) <= 1e-10
         end
 
 
@@ -278,8 +363,11 @@ v_lvl = 0
             @test err_CL_linear <= 0.03
             @test err_CD_linear <= 0.50
             @test err_Cm_linear <= 0.12
-            @test err_CL_nonlinear <= 0.04
-            @test err_CD_nonlinear <= 0.11
+            # NOTE: the default spanwise regularization (smooth tip blend) raises
+            #       the CL and CD errors at 4.2 deg from 3.7% and 10.9% to 4.1% and
+            #       11.8% relative to the unregularized lifting line
+            @test err_CL_nonlinear <= 0.045
+            @test err_CD_nonlinear <= 0.125
             @test err_Cm_nonlinear <= 0.06
         end
 
@@ -380,15 +468,15 @@ v_lvl = 0
         #     println("$(sym)_ref = $(val)")
         # end
 
-        CL_ref = 0.24701840418377627
-        CD_ref = 0.005568643399043802
-        Cm_ref = -0.3576246732385218
-        dCLdα_ref = 0.06771124438594885
-        dCDdα_ref = 0.001959784908216191
-        dCmdα_ref = -0.09934229226504118
-        dCLdβ_ref = 0.000208819647459248
-        dCDdβ_ref = -6.8145808228723855e-6
-        dCmdβ_ref = -0.00033410814568276686
+        CL_ref = 0.2478989350454466
+        CD_ref = 0.005547382257066743
+        Cm_ref = -0.3589686366453243
+        dCLdα_ref = 0.06796250572638889
+        dCDdα_ref = 0.001946915396260096
+        dCmdα_ref = -0.09978407855460365
+        dCLdβ_ref = 0.00021999553215452277
+        dCDdβ_ref = -6.539731658310483e-6
+        dCmdβ_ref = -0.0003376811070184519
 
         #Tests
         @testset "Stability derivatives" begin

@@ -133,6 +133,10 @@ function run_liftingline(;
         
         sigmafactor     = 0.0,                          # Dragging line amplification factor (set to -1.0 for rebust post-stall method)
         sigmaexponent   = 4.0,                          # Dragging line amplification exponent (no effects if `sigmafactor==0.0`)
+        corewidth       = :auto,                        # (m) Core size for spanwise regularization (0 = none; `:auto` = `corewidthfactor` × mean chord, following the geometry)
+        corewidthfactor = 0.25,                         # Core size relative to the mean chord when `corewidth = :auto`
+        glauertmodes    = 12,                           # Number of Glauert modes kept with the exact kernel when regularizing
+        tipblend        = (0.90, 0.97),                 # Smooth tip blend between these |2y/b| (`nothing` = core + Glauert modes only)
         
                                                         # Nonlinear solver
         # solver        = SimpleNonlinearSolve.SimpleDFSane(),             # Indifferent to initial guess, but somewhat not robust post stall   <---- NOT COMPATIBLE WITH FORWARDDIFF (but compatible with CSDA and optimization converges well)
@@ -165,7 +169,10 @@ function run_liftingline(;
         
         plot_convergence = false,                       # Whether to plot solver convergence
 
+        remorph = true,                                 # Whether to remorph the geometry (it will ignore the new distributions if false)
         reset_solution = true,                          # Whether to reset the solution after remorphing
+
+        output_effective_horseshoes = false,
         
 ) where {R1, R2, R3, R4, R5, R6, R7, R8, R9, R10}
 
@@ -242,6 +249,7 @@ function run_liftingline(;
         ll = LiftingLine{NumType}(  airfoil_distribution; 
                                         geom_optargs...,
                                         deltasb, deltajoint, sigmafactor, sigmaexponent,
+                                        corewidth, corewidthfactor, glauertmodes, tipblend,
                                         element_optargs,
                                         )
         # verbose && display(ll)   # NOTE: For some reason, this display throws off Python when called through juliacall
@@ -250,14 +258,20 @@ function run_liftingline(;
     end
 
     # Set ground distance
-    set_ground!(ll, ground_distance; recalculate_Geff=false)  # false since it will be calculated in remorph anyways
+    # set_ground!(ll, ground_distance; recalculate_Geff=!remorph)  # false since it will be calculated in remorph anyways
+    ground_normal = direction(; alpha=alpha+90)
+    ground_normal /= norm(ground_normal)
+    set_ground!(ll, ground_distance; normal=ground_normal, recalculate_Geff=!remorph)
+    
 
     # Morph Lifting Line into its shape
-    remorph!(   ll; 
-                    geom_optargs...,
-                    deltasb, deltajoint,
-                    reset_solution
-                    )
+    if remorph
+        remorph!(   ll; 
+                        geom_optargs...,
+                        deltasb, deltajoint,
+                        reset_solution
+                        )
+    end
 
     # ------------------ CALL NONLINEAR SOLVER -------------------------------------
 
@@ -458,7 +472,7 @@ function run_liftingline(;
     # ------------------ OUTPUT SOLUTION -------------------------------------------
     if !isnothing(save_path)
         
-        str = save(ll, run_name; path=save_path, debug=!true) # Use `debug=true` to output the effective horseshoes
+        str = save(ll, run_name; path=save_path, debug=output_effective_horseshoes) # Use `debug=true` to output the effective horseshoes
     
         if paraview
             run(`paraview --data=$(joinpath(save_path, str))`)

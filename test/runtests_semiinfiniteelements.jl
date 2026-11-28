@@ -242,3 +242,31 @@ if run_properties
 
     end
 end
+
+
+@testset verbose=verbose "Semi-infinite vortex ground image" begin
+
+    # The ground image of a semi-infinite vortex must equal the explicitly
+    # mirrored filament (mirrored origin and direction, opposite strength).
+    # NOTE: This guards against a typo introduced on 2026-01-27 (0247b59) that
+    #       computed d⋅n as d1*n1 + d2*n2*d3*n3, tilting the image of the
+    #       trailing wake whenever d3*n3 != 0.
+    p = [0.3, -0.2, 0.4]
+    d = [cosd(8), 0.1, sind(8)]; d ./= sqrt(sum(d.^2))
+    n = [-sind(3), 0.05, cosd(3)]; n ./= sqrt(sum(n.^2))
+    x0 = [0.0, 0.0, -0.5]
+    targets = [0.1 0.5 1.5; 0.2 -0.3 0.0; 0.05 0.3 -0.1]
+
+    h = sum((p - x0) .* n)
+    pm = p - 2*h*n
+    dm = d - 2*sum(d .* n)*n
+
+    out_ground = zeros(3, size(targets, 2))
+    pnl.U_semiinfinite_vortex(p..., d..., 1.0, x0..., n..., targets, out_ground)
+
+    out_explicit = zeros(3, size(targets, 2))
+    pnl.U_semiinfinite_vortex(p..., d..., 1.0, targets, out_explicit)
+    pnl.U_semiinfinite_vortex(pm..., dm..., -1.0, targets, out_explicit)
+
+    @test maximum(abs.(out_ground - out_explicit)) <= 1e-12*maximum(abs.(out_explicit))
+end

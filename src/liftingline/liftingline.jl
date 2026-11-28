@@ -47,6 +47,10 @@ struct LiftingLine{ R<:Number,
     deltajoint::Float64                         # Joint distance, deltajoint = dx/c
     sigmafactor::Float64                        # Dragging line amplification factor
     sigmaexponent::Float64                      # Dragging line amplification exponent
+    corewidth::Base.RefValue{R}                 # (m) Core size of the regularized kernels for spanwise regularization (0 = no regularization); access as `corewidth[]`
+    corewidthfactor::Float64                    # If > 0, the core size follows the geometry as corewidthfactor × mean chord (updated by `remorph!`); 0 = fixed core size
+    glauertmodes::Int                           # Number of Glauert modes treated with the exact kernel when regularizing
+    tipblend::Union{Nothing, NTuple{2, Float64}}# Span positions |2y/b| between which the exact kernel is smoothly blended back near the tips (`nothing` = no blend)
 
     # Ground plane
     ground_position::VectorType                 # Ground plane origin
@@ -96,6 +100,9 @@ struct LiftingLine{ R<:Number,
     Geff::TensorType                            # Precomputed geometric matrix for evaluating the self-induced velocity by the effective horseshoes on each midpoint. 
                                                 # Geff[mi, ei, i] is the i-th coordinate of the unitary-strength velocity induced by the ei-th effective horseshoe on the mi-th midpoint.
     Geffnowake::TensorType                      # Same than Geff, but without the semi-infinite wake vortices
+    Geffcore::TensorType                        # Same than Geff, but with core-regularized kernels (spanwise regularization)
+    Geffcorenowake::TensorType                  # Same than Geffcore, but without the semi-infinite wake vortices
+    Freg::MatrixType                            # Smooth-part operator of the spanwise regularization (Glauert-mode projection)
 
     # Solver settings
     kerneloffset::Float64                       # Kernel offset to avoid singularities
@@ -116,6 +123,10 @@ struct LiftingLine{ R<:Number,
                             deltajoint=0.15,
                             sigmafactor=1.0,
                             sigmaexponent=1.0,
+                            corewidth=:auto,     # (m) Core size for spanwise regularization (0 = none; `:auto` = `corewidthfactor` × mean chord, following the geometry)
+                            corewidthfactor=0.25, # Core size relative to the mean chord when `corewidth = :auto`
+                            glauertmodes=12,     # Number of Glauert modes kept with the exact kernel when regularizing
+                            tipblend=(0.90, 0.97), # Smooth tip blend between these |2y/b| (`nothing` = core + Glauert modes only)
                             initial_Uinf=[1, 0, 0],
                             kerneloffset=1e-8,
                             kernelcutoff=1e-9,   # <- Finite difference would get tripped by anything smaller than this
@@ -197,6 +208,9 @@ struct LiftingLine{ R<:Number,
         residuals = VectorType(undef, nelements)
         Geff = TensorType(undef, nelements, nelements, 3)
         Geffnowake = TensorType(undef, nelements, nelements, 3)
+        Geffcore = TensorType(undef, nelements, nelements, 3)
+        Geffcorenowake = TensorType(undef, nelements, nelements, 3)
+        Freg = MatrixType(undef, nelements, nelements)
         elements_settings = MatrixType(undef, nelements, S.parameters[1]-1)
 
         ground_position = VectorType(undef, 3)
@@ -216,6 +230,9 @@ struct LiftingLine{ R<:Number,
         residuals .= 0
         Geff .= 0
         Geffnowake .= 0
+        Geffcore .= 0
+        Geffcorenowake .= 0
+        Freg .= 0
         elements_settings .= 0
 
         # ------------------ INITIALIZE SOLVER SETTINGS ------------------------
@@ -271,7 +288,16 @@ struct LiftingLine{ R<:Number,
                     offset=kerneloffset, cutoff=kernelcutoff,
                     add_surface=false, add_wake=true)
 
-        new{R,
+        # Spanwise regularization: core size (`:auto` = corewidthfactor × mean
+        # chord, recomputed by `remorph!` whenever the geometry changes)
+        if corewidth == :auto
+            @assert corewidthfactor > 0 "Got invalid corewidthfactor=$(corewidthfactor); use `corewidth = 0` to deactivate the regularization"
+            corewidth = calc_autocorewidth(horseshoes, chords, nelements, corewidthfactor)
+        else
+            corewidthfactor = 0.0
+        end
+
+        self = new{R,
             S, _count(S),
             VectorType, MatrixType, TensorType, TensorType2,
             typeof(linearindices)}(
@@ -279,6 +305,8 @@ struct LiftingLine{ R<:Number,
                                 ypositions, 
                                 nelements, elements, root_i,
                                 deltasb, deltajoint, sigmafactor, sigmaexponent,
+                                Ref{R}(corewidth), Float64(corewidthfactor), glauertmodes,
+                                isnothing(tipblend) ? nothing : (Float64(tipblend[1]), Float64(tipblend[2])),
                                 ground_position, ground_normal,
                                 aerocenters, strippositions,
                                 horseshoes, effective_horseshoes, Dinfs, 
@@ -289,9 +317,17 @@ struct LiftingLine{ R<:Number,
                                 aoas, claeros, Gammas, sigmas, Us, chords,
                                 G, RHS, 
                                 residuals, Geff, Geffnowake,
+                                Geffcore, Geffcorenowake, Freg,
                                 kerneloffset, kernelcutoff,
                                 elements_settings
                                 )
+
+        # Assemble the regularized influence matrix
+        if corewidth > 0
+            calc_Geff!(self)
+        end
+
+        return self
 
     end
 
@@ -307,7 +343,15 @@ function Base.show(io::IO, self::LiftingLine{R, S, N}) where {R, S, N}
     println(io, "├─ blending Δs_b:\t$(self.deltasb)")
     println(io, "├─ joint Δx:\t\t$(self.deltajoint)")
     println(io, "├─ Dragging line amplification factor:\t\t$(self.sigmafactor)")
-    print(io, "└─ Dragging line amplification exponent:\t$(self.sigmaexponent)")
+    println(io, "├─ Dragging line amplification exponent:\t$(self.sigmaexponent)")
+    if self.corewidth[] > 0
+        print(io, "└─ Spanwise regularization:\tcore size $(round(self.corewidth[], sigdigits=4)) m",
+                    self.corewidthfactor > 0 ? " ($(self.corewidthfactor) × mean chord)" : "",
+                    ", $(self.glauertmodes) Glauert modes, ",
+                    isnothing(self.tipblend) ? "no tip blend" : "tip blend $(self.tipblend[1])→$(self.tipblend[2])")
+    else
+        print(io, "└─ Spanwise regularization:\tnone")
+    end
 
 end
 
@@ -324,15 +368,32 @@ function set_ground!(self::LiftingLine,
                     position::AbstractVector, normal::AbstractVector; 
                     recalculate_Geff=true)
 
+    # Check whether the ground has changed or not
+    same_ground = all(self.ground_position .== position) && all(self.ground_normal .== normal)
+
+    # Set new ground
     self.ground_position .= position
     self.ground_normal .= normal
 
-    calc_Geff!(self)
+    # Re-calculate Geff if needed and requested
+    if !same_ground && recalculate_Geff
+        calc_Geff!(self)
+    end
 
 end
 
-set_ground!(self::LiftingLine, h::Number; normal=self.ground_normal, 
-                optargs...) = set_ground!(self, -h*normal, normal; optargs...)
+function set_ground!(self::LiftingLine, h::Number; normal=self.ground_normal, 
+                optargs...)
+
+    # Convert ground distance into a position relative to ground
+    position = -h*normal
+
+    # Remove NaN if h==+-Inf and there are zeroes in normal
+    position[isnan.(position)] .= 0
+
+    # Set ground
+    return set_ground!(self, position, normal; optargs...)
+end
 
 """
 Morph the lifting-line wing geometry into a new geometry
@@ -364,6 +425,12 @@ function remorph!(self::LiftingLine, args...;
     calc_midpoints!(self)
     calc_chords!(self)
     calc_controlpoints!(self, controlpoint_positions)
+
+    # Update the core size of the spanwise regularization with the new chords
+    # (must happen before `jointerize!`, which rebuilds the influence matrices)
+    if self.corewidthfactor > 0
+        self.corewidth[] = calc_autocorewidth(self)
+    end
 
     calc_tangents!(self)
     calc_normals!(self)
@@ -1261,6 +1328,11 @@ NOTE: this precomputation includes both the surface and wake induced velocity.
 """
 function calc_Geff!(self::LiftingLine; add_surface=true, add_wake=true, optargs...)
 
+    # Spanwise regularization (see regularization.jl)
+    if self.corewidth[] > 0
+        return calc_Geff_regularized!(self; add_surface, add_wake)
+    end
+
     # First, compute geometric matrix without the wake, storing it under 
     # Geffnowake to avoid unnecessary computation if the surface do not changes
     if add_surface
@@ -1372,7 +1444,8 @@ function calc_Geff!(Geff::AbstractMatrix,
                                 view(horseshoes, :, :, ei),   # All nodes in this horseshoe
                                 1:4,                          # Indices of nodes that make this horseshoe (closed ring)
                                 1.0,                          # Unitary strength
-                                ground...,
+                                # ground...,        # Mirrored bound vortex commented out since we assume 2D ground effects are already captured in stripwise element
+                                ground...,          # NOTE: Uncommented since I couldn't find a good way of omitting the bound vortex of the mirrored wake horseshoe
                                 targets,                      # Midpoint as the target
                                 view(Geff, mi:mi, ei:ei);     # Velocity of ei-th horseshoe on the mi-th midpoint
                                 dot_with=view(dot_with, :, mi:mi), # Dot the velocity by the orthonormal vector of this midpoint
@@ -1493,16 +1566,46 @@ end
 
 Returns the velocity induced by the wing on the targets `targets`, which is a
 3xn matrix. It adds the velocity at the i-th target to `out[:, i]`.
+
+If the lifting line is regularized (`corewidth[] > 0`), the induced velocity is
+evaluated with the same regularized operator used by the solver,
+``\\mathbf{u} = U_0(F\\Gamma) + U_\\varepsilon(\\Gamma - F\\Gamma)``: the smooth
+part of the circulation ``F\\Gamma`` (`Freg`) induces velocity through the
+exact kernel and the remainder through the core-regularized kernels (see
+regularization.jl). Use `regularize=false` to force the exact kernel.
 """
 function Uind!(self::LiftingLine, targets::AbstractMatrix, args...; optargs...)
     Uind!(self, self.Gammas, targets, args...; optargs...)
 end
 
-function Uind!(self::LiftingLine, Gammas::AbstractVector, 
-                    targets::AbstractMatrix, out::AbstractMatrix; 
+function Uind!(self::LiftingLine, Gammas::AbstractVector,
+                    targets::AbstractMatrix, out::AbstractMatrix;
+                    regularize::Bool=self.corewidth[] > 0,
+                    optargs...)
+
+    if regularize
+
+        # Smooth part of the circulation through the exact kernel
+        # NOTE: evaluated with the same segment kernels as the precomputed
+        #       `Geff` (zero core size) so that both agree to round-off
+        Gammas_smooth = self.Freg * Gammas
+        _Uind_core!(self, Gammas_smooth, targets, out; corewidth=zero(self.corewidth[]), optargs...)
+
+        # Remainder (grid-scale part) through the core-regularized kernels
+        _Uind_core!(self, Gammas - Gammas_smooth, targets, out; optargs...)
+
+    else
+        _Uind_exact!(self, Gammas, targets, out; optargs...)
+    end
+
+    return out
+end
+
+function _Uind_exact!(self::LiftingLine, Gammas::AbstractVector,
+                    targets::AbstractMatrix, out::AbstractMatrix;
                     horseshoes::AbstractArray=self.horseshoes,
                     add_boundvortices=true,
-                    ground_normal=self.ground_normal, 
+                    ground_normal=self.ground_normal,
                     ground_position=self.ground_position,
                     optargs...)
 

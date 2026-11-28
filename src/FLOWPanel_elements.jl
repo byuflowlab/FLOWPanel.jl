@@ -711,10 +711,16 @@ function U_semiinfinite_vortex( p1::Number, p2::Number, p3::Number,
     pm3 = p3 - 2*h*n3
 
     # Mirror semi-infinite direction, dm = d - 2*(d⋅n)*n
-    dn = d1*n1 + d2*n2* + d3*n3
+    dn = d1*n1 + d2*n2 + d3*n3
     dm1 = d1 - 2*dn*n1
     dm2 = d2 - 2*dn*n2
     dm3 = d3 - 2*dn*n3
+
+    # Remove numerical noise
+    magdm = sqrt(dm1^2 + dm2^2 + dm3^2)
+    dm1 /= magdm
+    dm2 /= magdm
+    dm3 /= magdm
 
     # Evaluate influence of original geometry
     U_semiinfinite_vortex(p1, p2, p3, d1, d2, d3, strength, targets, out; optargs...)
