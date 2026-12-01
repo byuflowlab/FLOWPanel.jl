@@ -156,6 +156,11 @@ F = P + W(I − P), P the projection onto the first M Glauert modes sin(kθ),
 one; near the tips the exact kernel is blended back. F and both kernels are
 folded into `Geff`: no unknowns, no cost per residual.
 
+- For a kink in spanwise loading or circulation Γ near |2y/b| ≈ 0.90,
+  check the start of the regularization tip blend first. To test it, shift
+  `tipblend` and rebuild the lifting line with the same mesh, polars and
+  operating point. On the inverted JF6020 tail, shifting the interval from
+  `(0.90, 0.97)` to `(0.80, 0.87)` moved the kink to ≈0.80.
 - `corewidth = 0` → no regularization (old behavior). `tipblend = nothing` →
   core + Glauert modes: the most unique in deep stall, but overloads the last
   element (+0.37 c_ℓ on Weber) and can trigger **premature tip stall in

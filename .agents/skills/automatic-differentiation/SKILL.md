@@ -96,9 +96,13 @@ gradients without any warning.
 
 - Differentiating through the iterations (dual numbers in the solver) works
   with solvers that accept them (NonlinearSolve's Simple* kernels, Broyden,
-  Klement, Newton with ForwardDiff Jacobians). The derivative converges with
-  the primal: tie the optimizer tolerance to the solver tolerance (~5e-5 has
-  been used).
+  Klement, Newton with ForwardDiff Jacobians). Check the sensitivity separately
+  from primal convergence. In a 2026-11-30 lift-gradient check, Broyden reached
+  an angle residual below 1e-10° while its differentiated strip angles failed
+  the tangent equation `R_a * da/dx + R_x = 0`. A finite-difference perturbation
+  also switched several strips to another converged root. Seed both perturbed
+  solves from the baseline strip angles and compare their spanwise states.
+  Implicit differentiation of that root agreed with those central differences.
 - Complex step through NonlinearSolve is **unreliable**: for complex inputs it
   falls back to approximate (finite-difference or other) Jacobians, and the
   imaginary part of the solution is then not converged even when the real part
