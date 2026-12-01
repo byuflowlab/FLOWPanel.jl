@@ -168,6 +168,7 @@ function run_liftingline(;
         distributions = false,                          # Whether to output spanwise distributions
 
         modify_liftingline! = identity,                 # Provide a function for manual customization of LiftingLine if needed
+        modify_Uinfs! = (Uinfs, ll) -> nothing,         # Provide a function for manual customization of Uinfs if needed
         cache = Dict(),                                 # Model cache
         
         plot_convergence = false,                       # Whether to plot solver convergence
@@ -295,6 +296,9 @@ function run_liftingline(;
 
     # Expose LiftingLine to user for further customization
     modify_liftingline!(ll)
+
+    # Expose LiftingLine to user for further customization
+    modify_Uinfs!(Uinfs, ll)
     
     # Run solver
     result, solver_cache = solve(ll, Uinfs; 
