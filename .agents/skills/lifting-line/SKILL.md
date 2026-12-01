@@ -79,6 +79,32 @@ blaming the solver or the regularization.
 
 ## 2. Assumptions and limitations
 
+- **Aspect ratio and lift slope.** Use each surface's own `AR = b²/S`.
+  For preliminary integrated lift in attached flow, AR 5–6 is a reasonable
+  starting point for conventional wings. Phillips–Snyder put the lower edge
+  around 4. Goates–Hunsaker describe AR ≈ 4.5 as marginal. Sweep, planform,
+  Reynolds number and the quantity of interest matter. In NACA TN 1669
+  (Fig. 5, straight NACA 0012 wings), FLOWPanel overpredicted the measured
+  lift slopes by about 50%, 20% and 7% at AR 1.34, 2.61 and 5.16. This
+  used the report's 0.105/deg section slope, rectangular tips of matching
+  span and area, the default angle closure and 160 strips per semispan.
+  Doubling from 80 strips changed slopes by at most 0.24%. On the same
+  rectangles, OpenVSP 3.45.4 / VSPAERO 7.2.2 gave slope errors of +14.6%,
+  +3.8% and +1.0% on the flat vortex lattice (80 panels per semispan × 24
+  chordwise). The previous square-tip thick panels gave +22.5%, +10.6%
+  and +8.1% at the three measured ARs. The maintainer's rounded,
+  tip- and edge-clustered thick panels gave +24.0%, +11.6% and +8.7%
+  using the same nominal reference dimensions. The cap adds 0.79% to
+  the projected area at AR 5.16. Both VSPAERO curves use integrated
+  inviscid pressure lift. At AR 14, FLOWPanel, the flat lattice and the
+  rounded thick panels predict 0.08941, 0.08986 and 0.09750/deg.
+  The [OpenVSP/VSPAERO skill](../openvsp-vspaero/SKILL.md) describes
+  the saved mesh and the independent checks. The highest experimental AR here
+  is 5.16. VSPAERO uses its own inviscid section response. The tests cover
+  isolated lift slope. Assess drag, moments, stall, and installed downwash
+  separately. Reproduction: `studies/20261130-aspect-ratio/` in the
+  alvarez2027-liftingline project. See Goodman–Brewer and Polhamus in
+  `references.md`.
 - Strip theory with 2D polars: no spanwise boundary-layer transport, so the
   tip stall and nose-up pitch break of swept wings are under-predicted
   (A50K27: C_m ≈ −0.10 vs +0.03 measured at 14°, shared by AeroSandbox).

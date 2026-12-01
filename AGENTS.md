@@ -55,6 +55,8 @@ Gmsh, Meshes.jl).
   solvers in FLOWPanel, and what to watch for.
 - `fast-multipole`: the FMM algorithm and its settings, and the state of the
   experimental FMM solver here.
+- `openvsp-vspaero` covers external solver runs, wing mesh refinement and
+  coefficient comparisons using OpenVSP and VSPAERO.
 
 ## Environment and commands
 

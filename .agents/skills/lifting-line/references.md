@@ -90,6 +90,14 @@ What each one contributed to the formulation, so you know where to look.
 
 ## Solvers, AD and validation
 
+- **Goodman, A., and Brewer, J. D.** (1948). [NACA TN 1669](https://ntrs.nasa.gov/citations/19930082295).
+  Isolated NACA 0012 wings at AR 1.34, 2.61 and 5.16 and sweep angles
+  0°, 45° and 60°. Fig. 2 gives the planforms, Fig. 5 the measured lift
+  slopes, and Table I the Reynolds numbers. The authors used 0.105/deg as
+  the representative section slope for their Weissinger calculations.
+- **Polhamus, E. C.** (1949). [NACA TN 1862](https://ntrs.nasa.gov/citations/19930082534).
+  Eqs. (1)–(4) and Fig. 1 compare classical lifting line, finite-chord
+  corrections, and Krienes' lifting-surface results for elliptic wings.
 - **Pal, A., et al.** (2025). NonlinearSolve.jl: High-Performance and Robust
   Solvers for Systems of Nonlinear Equations in Julia. *ACM TOMS*. The
   polyalgorithms.
